@@ -13,6 +13,8 @@
     "typecheck": "tsc --noEmit",
     "bootstrap": "tsx scripts/bootstrap.ts",
     "db:migrate:local": "tsx scripts/db-migrate-local.ts",
+    "deploy:production": "tsx scripts/deploy-production.ts",
+    "check:deploy-production-preflight": "tsx scripts/check-deploy-production-preflight.ts",
     "check:db-safety": "tsx scripts/check-db-safety.ts",
     "seed:test-players": "tsx scripts/seed-test-players.ts",
     "check:attendance-lock": "tsx scripts/check-attendance-lock.ts",

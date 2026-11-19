@@ -1,0 +1,57 @@
+---
+description: Desenvolvimento só local; um único Vercel de produção; proíbe projetos/deploys acidentais
+alwaysApply: true
+---
+
+# Local development & Vercel (SMV)
+
+## Desenvolvimento e testes (obrigatório)
+
+- Use **`npm run dev`** localmente. Browser/E2E: **`http://localhost:3000`** (ou a porta do `next dev`).
+- Banco de desenvolvimento: **`localhost` / `pelada_dev`** apenas.
+- Use fixtures/grupos locais para testes. **Nunca** use Vercel Preview como ambiente de teste.
+- **Proibido** durante desenvolvimento/testes: `vercel deploy`, `vercel --prod`, `vercel link`, `vercel project add`/`create`, ou qualquer comando que crie projeto Vercel.
+- **Proibido** writes no Neon de produção. Diagnósticos read-only de produção só com autorização explícita na tarefa.
+- Não faça push/deploy como parte de testes ordinários.
+
+## Projeto Vercel oficial (único)
+
+| Campo | Valor |
+| --- | --- |
+| Name | `smvapp` |
+| ID | `prj_PqybLKRI8MuSMkMuOQJIBhcZ8lQH` |
+| URL | https://smvapp-orcin.vercel.app |
+
+Nunca crie projetos Vercel alternativos para SMV. Nunca deixe o CLI criar projeto interativamente.
+
+## Deploy de produção
+
+Permitido **somente** após autorização humana explícita nesta conversa para um release revisado.
+
+Rota aprovada:
+
+```bash
+SMV_ALLOW_PRODUCTION_DEPLOY=I_UNDERSTAND npm run deploy:production -- --commit=<sha-aprovado>
+# só publica com --execute após preflight OK + autorização:
+SMV_ALLOW_PRODUCTION_DEPLOY=I_UNDERSTAND npm run deploy:production -- --commit=<sha-aprovado> --execute
+```
+
+Antes de todo deploy autorizado:
+
+1. SHA Git exato aprovado.
+2. `.vercel/project.json` = projeto oficial acima (STOP se ausente ou outro ID).
+3. Working tree limpa.
+4. Target production apenas.
+5. Sem criar/linkar outro projeto; sem mudar env vars ou migrar produção sem aprovação separada.
+6. Se o preflight falhar: **STOP e reporte** — não improvise.
+
+Comandos CLI crus (`vercel deploy` fora do wrapper) são **proibidos** por política mesmo que tecnicamente possíveis.
+
+Implementação: `src/domain/deploy/production-deploy-safety.ts`, `scripts/deploy-production.ts`, `docs/deploy-vercel-neon.md`.
+
+## Organização de worktrees
+
+- Prefira **`C:\js\smvapp`** para desenvolvimento normal.
+- Não crie worktrees/branches automaticamente para rotina.
+- Worktree isolado só se o usuário pedir ou for necessário para proteger dirty work.
+- Nunca sobrescreva, delete ou reset mudanças não commitadas.

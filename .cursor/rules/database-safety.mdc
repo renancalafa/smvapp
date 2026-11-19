@@ -12,6 +12,7 @@ alwaysApply: true
 - Copiar `DATABASE_URL` / `DIRECT_URL` de produção para `.env` local
 - Usar `vercel env pull` / secrets de produção para desenvolvimento rotineiro ou agentes
 - `npm run bootstrap -- --allow-remote` sem aprovação explícita + `SMV_ALLOW_REMOTE_BOOTSTRAP=I_UNDERSTAND`
+- Criar projetos Vercel ou `vercel deploy` / `--prod` sem o wrapper oficial (ver `local-dev-and-vercel.mdc`)
 
 ## Permitido no fluxo local
 

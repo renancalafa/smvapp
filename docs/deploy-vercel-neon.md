@@ -2,6 +2,41 @@
 
 Runbook do primeiro deploy do SMV. **Não** rode `migrate reset` em produção. Migrations **não** entram no `npm run build` da Vercel: aplique-as manualmente com procedimento humano aprovado (abaixo).
 
+## Projeto Vercel oficial (único)
+
+| Campo | Valor |
+| --- | --- |
+| Name | `smvapp` |
+| ID | `prj_PqybLKRI8MuSMkMuOQJIBhcZ8lQH` |
+| URL | https://smvapp-orcin.vercel.app |
+
+Desenvolvimento e testes usam **`npm run dev`** + `localhost`/`pelada_dev` — **nunca** Preview Vercel nem projetos Vercel extras.
+
+### Rota aprovada de deploy (fail-closed)
+
+O wrapper `npm run deploy:production` exige:
+
+1. Autorização humana explícita na conversa.
+2. `SMV_ALLOW_PRODUCTION_DEPLOY=I_UNDERSTAND`
+3. `--commit=<sha>` idêntico ao `HEAD`
+4. Working tree limpa
+5. `.vercel/project.json` apontando **somente** ao projeto oficial acima
+6. Target production (`--prod`); preview é rejeitado
+7. `--execute` para publicar de fato (sem essa flag = só preflight)
+
+```powershell
+# Preflight (não publica)
+$env:SMV_ALLOW_PRODUCTION_DEPLOY = "I_UNDERSTAND"
+npm run deploy:production -- --commit=<sha-aprovado>
+
+# Publicar (só após preflight OK + autorização)
+npm run deploy:production -- --commit=<sha-aprovado> --execute
+```
+
+`vercel deploy` / `vercel link` / criação de projeto fora deste wrapper são **proibidos por política** (ainda que o CLI permita). Se o preflight falhar: pare e reporte — não improvise outro projeto.
+
+Checks locais: `npm run check:deploy-production-preflight`.
+
 ## Segurança de banco (leia antes)
 
 - O `.env` **local** deve conter **somente** conexões loopback/`pelada_dev`. Nunca copie `DATABASE_URL`/`DIRECT_URL` de produção para desenvolvimento.
