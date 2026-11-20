@@ -120,7 +120,12 @@ enum AttendanceStatus {
 
 enum BirthdayDraftStatus {
   BUILDING
+  /// Celebrantes confirmaram; aguarda revisão do ADMIN.
+  SUBMITTED
+  /// ADMIN aprovou — time fixo para o sorteio.
   FINALIZED
+  /// ADMIN rejeitou — exige correção e novas confirmações.
+  REJECTED
   CANCELLED
 }
 
@@ -806,6 +811,18 @@ model BirthdayDraft {
   status        BirthdayDraftStatus @default(BUILDING)
   /// Incrementada a cada mudança de composição; aprovações valem só para a versão atual.
   version       Int                 @default(1)
+  /// Janela exclusiva: só celebrantes editam picks enquanto aberta.
+  selectionWindowOpen     Boolean   @default(false)
+  selectionOpenedAt       DateTime? @db.Timestamptz(3)
+  selectionOpenedByUserId String?   @db.Uuid
+  selectionClosedAt       DateTime? @db.Timestamptz(3)
+  selectionClosedByUserId String?   @db.Uuid
+  submittedAt             DateTime? @db.Timestamptz(3)
+  /// Revisão do ADMIN (aprovação ou rejeição).
+  reviewedAt       DateTime? @db.Timestamptz(3)
+  reviewedByUserId String?   @db.Uuid
+  /// Motivo da rejeição (obrigatório ao rejeitar); opcional na aprovação.
+  reviewReason     String?
   finalizedAt   DateTime?           @db.Timestamptz(3)
   createdAt     DateTime            @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime            @updatedAt @db.Timestamptz(3)

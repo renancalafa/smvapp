@@ -4,7 +4,10 @@
 //
 //   npm run seed:test-players
 //   npm run seed:test-players -- --count 20 --monthly 12 --confirm
+//   npm run seed:test-players -- --confirm-roster tmp/draw-sim/nov19-panela-roster.json
 import "dotenv/config";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { requireLocalDatabaseUrl } from "../src/domain/db/database-safety";
 import { parseArgs } from "node:util";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -15,7 +18,10 @@ import { isValidUsername, normalizeUsername, PASSWORD_MIN_LENGTH } from "../src/
 
 const USAGE = `Uso:
   npm run seed:test-players -- [--count 20] [--monthly 12] [--prefix teste]
-                               [--password teste1234] [--confirm]`;
+                               [--password teste1234] [--confirm]
+  npm run seed:test-players -- --confirm-roster <fixture.json>
+      Confirma ACTIVE members cujos usernames estão no fixture (participants[].username
+      ou players[].localKey). Não cria teste*; usa o elenco local real.`;
 
 const SOURCE = "scripts/seed-test-players.ts";
 // Notas variadas (1 a 5) para o sorteio ter o que equilibrar.
@@ -31,6 +37,7 @@ function parseOptions() {
       prefix: { type: "string", default: "teste" },
       password: { type: "string", default: "teste1234" },
       confirm: { type: "boolean", default: false },
+      "confirm-roster": { type: "string" },
       help: { type: "boolean", default: false },
     },
     strict: true,
@@ -50,7 +57,72 @@ function parseOptions() {
   if (values.password.length < PASSWORD_MIN_LENGTH) {
     throw new UsageError(`--password: pelo menos ${PASSWORD_MIN_LENGTH} caracteres.`);
   }
-  return { count, monthly, prefix, password: values.password, confirm: values.confirm };
+  const confirmRoster = values["confirm-roster"]
+    ? path.resolve(values["confirm-roster"])
+    : null;
+  if (confirmRoster && values.confirm) {
+    throw new UsageError("Use --confirm ou --confirm-roster, não ambos.");
+  }
+  return {
+    count,
+    monthly,
+    prefix,
+    password: values.password,
+    confirm: values.confirm,
+    confirmRoster,
+  };
+}
+
+function loadRosterUsernames(fixturePath: string): string[] {
+  const raw = JSON.parse(readFileSync(fixturePath, "utf8")) as {
+    participants?: Array<{ username: string }>;
+    players?: Array<{ localKey: string }>;
+    verification?: { exactly20?: boolean; ratingsComplete?: boolean };
+  };
+  const fromParticipants = raw.participants?.map((p) => p.username) ?? [];
+  const fromPlayers = raw.players?.map((p) => p.localKey) ?? [];
+  const usernames = [...new Set(fromParticipants.length > 0 ? fromParticipants : fromPlayers)];
+  if (usernames.length === 0) {
+    throw new UsageError("--confirm-roster: fixture sem participants/players.");
+  }
+  if (raw.verification && raw.verification.exactly20 === false) {
+    throw new UsageError("--confirm-roster: fixture verification.exactly20=false.");
+  }
+  return usernames;
+}
+
+async function resolveRosterMemberIds(
+  prisma: Prisma,
+  groupId: string,
+  usernames: string[],
+): Promise<string[]> {
+  const members = await prisma.groupMember.findMany({
+    where: {
+      groupId,
+      status: "ACTIVE",
+      user: { username: { in: usernames } },
+    },
+    select: {
+      id: true,
+      modality: true,
+      user: { select: { username: true } },
+    },
+  });
+  const byUsername = new Map(members.map((m) => [m.user.username, m]));
+  const missing = usernames.filter((u) => !byUsername.has(u));
+  if (missing.length > 0) {
+    throw new UsageError(
+      `--confirm-roster: membros ACTIVE ausentes no grupo: ${missing.join(", ")}. Rode o import antes.`,
+    );
+  }
+  // Stable order: MONTHLY first (priority), then username — matches allocate expectations.
+  return [...usernames]
+    .map((u) => byUsername.get(u)!)
+    .sort((a, b) => {
+      if (a.modality !== b.modality) return a.modality === "MONTHLY" ? -1 : 1;
+      return a.user.username.localeCompare(b.user.username);
+    })
+    .map((m) => m.id);
 }
 
 type Prisma = PrismaClient;
@@ -242,8 +314,32 @@ async function main() {
 
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
   try {
-    const group = await prisma.group.findFirst({ orderBy: { createdAt: "asc" }, select: { id: true, name: true } });
+    // Prefer slug=pelada when present (real local group); else oldest group (bootstrap).
+    const group =
+      (await prisma.group.findUnique({
+        where: { slug: "pelada" },
+        select: { id: true, name: true, slug: true },
+      })) ??
+      (await prisma.group.findFirst({
+        orderBy: { createdAt: "asc" },
+        select: { id: true, name: true, slug: true },
+      }));
     if (!group) throw new UsageError("Nenhum Group. Rode o bootstrap primeiro.");
+
+    if (options.confirmRoster) {
+      const usernames = loadRosterUsernames(options.confirmRoster);
+      const memberIds = await resolveRosterMemberIds(prisma, group.id, usernames);
+      console.log(
+        `Group "${group.name}" (${group.slug}): confirm-roster ${usernames.length} username(s) from ${options.confirmRoster}`,
+      );
+      const result = await confirmPlayers(prisma, group.id, memberIds);
+      console.log(
+        `Próxima sessão (${result.phase === "PRIORITY" ? "prioridade dos mensalistas" : "lista geral"}): ` +
+          `${result.added} confirmado(s) agora · ${result.participants}/${result.capacity} participantes · ` +
+          `${result.waitlisted} na espera.`,
+      );
+      return;
+    }
 
     const { memberIds, created } = await createPlayers(prisma, group.id, options);
     console.log(`Group "${group.name}": ${created} jogador(es) criado(s), ${memberIds.length - created} já existia(m).`);

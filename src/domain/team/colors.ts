@@ -99,6 +99,13 @@ export function resolveTeamDisplay(input: TeamDisplayInput): TeamDisplay {
       jersey: null,
     };
   }
+  if (input.kind === "BIRTHDAY") {
+    return {
+      displayName: input.name || "Panela",
+      colorHex: input.color ?? "#f59e0b",
+      jersey: null,
+    };
+  }
 
   const jersey = jerseyForPosition(input.position);
   if (jersey) {

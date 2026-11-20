@@ -249,8 +249,13 @@ function sameFootprint(a: DrawPlayerV3, b: DrawPlayerV3): boolean {
 }
 
 /** Local search via pairwise swaps; accept only strict multi-axis cost improvements. */
-function improve(teams: DrawPlayerV3[][], strategy: BalanceV3Strategy): Cost {
-  let cost = costOf(teams, strategy);
+function improve(
+  teams: DrawPlayerV3[][],
+  strategy: BalanceV3Strategy,
+  fixedTeam?: DrawPlayerV3[],
+): Cost {
+  const scored = () => (fixedTeam ? [fixedTeam, ...teams] : teams);
+  let cost = costOf(scored(), strategy);
   let improved = true;
   while (improved) {
     improved = false;
@@ -260,7 +265,7 @@ function improve(teams: DrawPlayerV3[][], strategy: BalanceV3Strategy): Cost {
           for (let j = 0; j < teams[b]!.length; j++) {
             if (sameFootprint(teams[a]![i]!, teams[b]![j]!)) continue;
             [teams[a]![i], teams[b]![j]] = [teams[b]![j]!, teams[a]![i]!];
-            const next = costOf(teams, strategy);
+            const next = costOf(scored(), strategy);
             if (compareCost(next, cost) < 0) {
               cost = next;
               improved = true;
@@ -304,10 +309,16 @@ export function generateDrawOptionsV3(input: {
   rng: Rng;
   /** Required — never silently default to avoid swapping A/C. */
   strategy: BalanceV3Strategy;
+  /** Panela fixa — ver `generateDrawOptions` (v2). */
+  fixedTeam?: DrawPlayerV3[];
 }): GeneratedDrawV3 {
-  const { players, teamCount, teamSize, optionsCount, minDifference, rng, strategy } = input;
+  const { players, teamCount, teamSize, optionsCount, minDifference, rng, strategy, fixedTeam } =
+    input;
   if (!isBalanceV3Strategy(strategy)) {
     throw new DrawGenerationErrorV3("Estratégia de equilíbrio avançado inválida.");
+  }
+  if (fixedTeam && fixedTeam.length !== teamSize) {
+    throw new DrawGenerationErrorV3(`A panela precisa ter exatamente ${teamSize} jogadores.`);
   }
   if (players.length !== teamCount * teamSize) {
     throw new DrawGenerationErrorV3(
@@ -317,12 +328,24 @@ export function generateDrawOptionsV3(input: {
   if (optionsCount < 1) {
     throw new DrawGenerationErrorV3("A sessão precisa de pelo menos uma opção de sorteio.");
   }
-  for (const p of players) {
+  const validatePlayer = (p: DrawPlayerV3) => {
     for (const key of ["overall", "attack", "defense", "physical"] as const) {
       const v = p[key];
       if (!Number.isInteger(v) || v < 1 || v > 5) {
         throw new DrawGenerationErrorV3(
           `Jogador ${p.id} tem ${key} inválido para balance-v3 (esperado inteiro 1–5).`,
+        );
+      }
+    }
+  };
+  for (const p of players) validatePlayer(p);
+  if (fixedTeam) {
+    for (const p of fixedTeam) validatePlayer(p);
+    const fixedIds = new Set(fixedTeam.map((p) => p.id));
+    for (const p of players) {
+      if (fixedIds.has(p.id)) {
+        throw new DrawGenerationErrorV3(
+          "Jogador da panela não pode entrar no sorteio dos demais times.",
         );
       }
     }
@@ -335,7 +358,7 @@ export function generateDrawOptionsV3(input: {
     const teams = Array.from({ length: teamCount }, (_, index) =>
       order.slice(index * teamSize, (index + 1) * teamSize),
     );
-    const cost = improve(teams, strategy);
+    const cost = improve(teams, strategy, fixedTeam);
     const key = canonicalKey(ids(teams));
     if (!candidates.has(key)) candidates.set(key, { teams, cost });
   }
@@ -394,9 +417,10 @@ export function generateDrawOptionsV3(input: {
     algorithmVersion: DRAW_ALGORITHM_VERSION_V3,
     strategy,
     options: chosen.map((option) => {
-      const metrics = metricsFromRaw(rawAxesOf(option.teams));
+      const fullTeams = fixedTeam ? [fixedTeam, ...option.teams] : option.teams;
+      const metrics = metricsFromRaw(rawAxesOf(fullTeams));
       return {
-        teams: option.teams,
+        teams: fullTeams,
         balanceScore: metrics.balanceScore,
         metrics,
       };

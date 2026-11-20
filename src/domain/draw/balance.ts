@@ -57,9 +57,13 @@ function compareCost(a: Cost, b: Cost): number {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
-/** Busca local por trocas entre times até não haver melhora. */
-function improve(teams: DrawPlayer[][]): Cost {
-  let cost = costOf(teams);
+/**
+ * Busca local por trocas entre times até não haver melhora.
+ * Com `fixedTeam`, só os times variáveis trocam; o custo inclui a panela fixa.
+ */
+function improve(teams: DrawPlayer[][], fixedTeam?: DrawPlayer[]): Cost {
+  const scored = () => (fixedTeam ? [fixedTeam, ...teams] : teams);
+  let cost = costOf(scored());
   let improved = true;
   while (improved) {
     improved = false;
@@ -69,7 +73,7 @@ function improve(teams: DrawPlayer[][]): Cost {
           for (let j = 0; j < teams[b].length; j++) {
             if (teams[a][i].strength === teams[b][j].strength) continue;
             [teams[a][i], teams[b][j]] = [teams[b][j], teams[a][i]];
-            const next = costOf(teams);
+            const next = costOf(scored());
             if (compareCost(next, cost) < 0) {
               cost = next;
               improved = true;
@@ -111,19 +115,35 @@ export function generateDrawOptions(input: {
   optionsCount: number;
   minDifference: number;
   rng: Rng;
+  /**
+   * Panela fixa (Birthday). Quando presente, `players`/`teamCount` são só o restante;
+   * a panela entra em toda opção, no custo, e fica fora da diversidade entre opções.
+   */
+  fixedTeam?: DrawPlayer[];
 }): GeneratedDraw {
-  const { players, teamCount, teamSize, optionsCount, minDifference, rng } = input;
+  const { players, teamCount, teamSize, optionsCount, minDifference, rng, fixedTeam } = input;
+  if (fixedTeam && fixedTeam.length !== teamSize) {
+    throw new DrawGenerationError(`A panela precisa ter exatamente ${teamSize} jogadores.`);
+  }
   if (players.length !== teamCount * teamSize) {
     throw new DrawGenerationError(`São necessários ${teamCount * teamSize} jogadores para ${teamCount} times de ${teamSize}.`);
   }
   if (optionsCount < 1) throw new DrawGenerationError("A sessão precisa de pelo menos uma opção de sorteio.");
+  if (fixedTeam) {
+    const fixedIds = new Set(fixedTeam.map((p) => p.id));
+    for (const p of players) {
+      if (fixedIds.has(p.id)) {
+        throw new DrawGenerationError("Jogador da panela não pode entrar no sorteio dos demais times.");
+      }
+    }
+  }
 
   const maxOverlap = maxAllowedTeamOverlap(teamSize);
   const candidates = new Map<string, { teams: DrawPlayer[][]; cost: Cost }>();
   for (let restart = 0; restart < CANDIDATE_RESTARTS; restart++) {
     const order = shuffle(players, rng);
     const teams = Array.from({ length: teamCount }, (_, index) => order.slice(index * teamSize, (index + 1) * teamSize));
-    const cost = improve(teams);
+    const cost = improve(teams, fixedTeam);
     const key = canonicalKey(ids(teams));
     if (!candidates.has(key)) candidates.set(key, { teams, cost });
   }
@@ -176,7 +196,10 @@ export function generateDrawOptions(input: {
     }
   }
   return {
-    options: chosen.map((option) => ({ teams: option.teams, balanceScore: option.cost[0] })),
+    options: chosen.map((option) => ({
+      teams: fixedTeam ? [fixedTeam, ...option.teams] : option.teams,
+      balanceScore: option.cost[0],
+    })),
     optionDistance,
     maxTeamOverlap: maxOverlapFound,
   };

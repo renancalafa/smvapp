@@ -13,6 +13,7 @@ import {
 import { shellBackLink, shellSectionLabel, shellSubtext } from "@/lib/ui/shell-text";
 import { requireAdmin } from "@/server/auth/dal";
 import { db } from "@/server/db";
+import { getPanelaAdminBundle } from "@/server/modules/birthday/service";
 import { getLiveBoard } from "@/server/modules/matches/queries";
 import { isUuid } from "@/server/modules/members/validation";
 import { getSessionScoutBoard } from "@/server/modules/scouts/queries";
@@ -34,6 +35,7 @@ import { IncludeForm } from "./include-form";
 import { EndSessionForm } from "./live/end-session-form";
 import { RegistrationActions } from "./registration-actions";
 import { FinishedMatchCorrections } from "./finished-match-corrections";
+import { PanelaAdminPanel } from "./panela-admin-panel";
 import { SessionScoutsPanel } from "./session-scouts-panel";
 
 export const metadata: Metadata = { title: "Sessão" };
@@ -46,10 +48,11 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
   const now = new Date();
   const board = await getSessionBoard(viewer.group.id, sessionId, now);
   if (!board) notFound();
-  const [roster, live, scoutBoard] = await Promise.all([
+  const [roster, live, scoutBoard, panela] = await Promise.all([
     getAdminRoster(viewer.group.id, board),
     getLiveBoard(viewer.group.id, sessionId, now),
     getSessionScoutBoard(viewer.group.id, sessionId),
+    getPanelaAdminBundle(viewer.group.id, sessionId, viewer.member.id),
   ]);
 
   const { session } = board;
@@ -176,6 +179,13 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
               ›
             </span>
           </Link>
+          {panela ? (
+            <PanelaAdminPanel
+              sessionId={session.id}
+              draft={panela.draft}
+              rosterOptions={panela.rosterOptions}
+            />
+          ) : null}
         </>
       )}
 

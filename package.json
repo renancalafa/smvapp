@@ -17,6 +17,7 @@
     "check:deploy-production-preflight": "tsx scripts/check-deploy-production-preflight.ts",
     "check:db-safety": "tsx scripts/check-db-safety.ts",
     "seed:test-players": "tsx scripts/seed-test-players.ts",
+    "import:local-nov19-roster": "tsx scripts/import-local-nov19-roster.ts",
     "check:attendance-lock": "tsx scripts/check-attendance-lock.ts",
     "check:self-respond": "tsx scripts/check-self-respond.ts",
     "check:allocate": "tsx scripts/check-allocate.ts",
@@ -69,7 +70,9 @@
     "check:push-client": "tsx scripts/check-push-client.ts",
     "check:sw-push": "tsx scripts/check-sw-push.ts",
     "icons": "tsx scripts/generate-icons.ts",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "check:birthday-panela": "tsx scripts/check-birthday-panela.ts",
+    "check:birthday-panela-flow": "tsx scripts/check-birthday-panela-flow.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",

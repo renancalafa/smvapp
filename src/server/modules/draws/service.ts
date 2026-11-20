@@ -28,6 +28,7 @@ import { createRng } from "@/domain/draw/random";
 import { playerStrength, toDrawPlayerV3 } from "@/domain/draw/strength";
 import { isAwaitingKickoff } from "@/domain/match/kickoff";
 import { drawTeamIdentity } from "@/domain/team/colors";
+import { loadApprovedBirthdayTeamForDraw } from "@/server/modules/birthday/service";
 import type {
   DrawDecisionMethod,
   OverflowMode,
@@ -156,11 +157,8 @@ async function createDrawLocked(
 ): Promise<{ drawId: string; status: "VOTING" | "DECIDED" }> {
   const config = await tx.gameSession.findUniqueOrThrow({
     where: { id: session.id },
-    select: { drawOptionsCount: true, drawMinOptionDifference: true, birthdayDraft: { select: { status: true } } },
+    select: { drawOptionsCount: true, drawMinOptionDifference: true },
   });
-  if (config.birthdayDraft && config.birthdayDraft.status !== "CANCELLED") {
-    throw new UserFacingError("Sessões com Panela de Aniversário ainda não têm sorteio automático.");
-  }
   if (config.drawOptionsCount > OPTION_LABELS.length) {
     throw new UserFacingError(`No máximo ${OPTION_LABELS.length} opções de sorteio são suportadas.`);
   }
@@ -193,6 +191,35 @@ async function createDrawLocked(
   const rotatorIds = new Set(rotators.map((registration) => registration.memberId));
   const allocated = participants.filter((registration) => !rotatorIds.has(registration.memberId));
 
+  const birthday = await loadApprovedBirthdayTeamForDraw(
+    tx,
+    session.groupId,
+    session.id,
+    session.teamSize,
+  );
+  const birthdayIds = new Set(birthday?.memberIds ?? []);
+  if (birthday) {
+    for (const id of birthday.memberIds) {
+      if (!allocated.some((row) => row.memberId === id)) {
+        throw new UserFacingError(
+          "Jogador da panela aprovada não está mais entre os participantes alocados.",
+        );
+      }
+    }
+  }
+  const remainingAllocated = birthday
+    ? allocated.filter((row) => !birthdayIds.has(row.memberId))
+    : allocated;
+  const remainingTeamCount = birthday ? plan.teamCount - 1 : plan.teamCount;
+  if (birthday && remainingTeamCount < 1) {
+    throw new UserFacingError("Formação incompatível com panela fixa.");
+  }
+  if (birthday && remainingAllocated.length !== remainingTeamCount * session.teamSize) {
+    throw new UserFacingError(
+      `Após a panela, restam ${remainingAllocated.length} jogadores; esperados ${remainingTeamCount * session.teamSize}.`,
+    );
+  }
+
   const toV2Player = (registration: ParticipantRow): DrawPlayer => ({
     id: registration.memberId,
     strength: playerStrength(registration.member),
@@ -214,7 +241,7 @@ async function createDrawLocked(
     preferredRoleSnapshot: player.preferredRole,
   });
 
-  // Completeness only for players who enter team allocation (not rotation pool).
+  // Completeness for all allocated (panela + remaining); A/C needs full attrs.
   const completeness = assessRatingCompleteness(
     allocated.map((registration) => ({
       memberId: registration.memberId,
@@ -260,8 +287,25 @@ async function createDrawLocked(
   };
 
   try {
+    const fixedV2 = birthday
+      ? birthday.memberIds.map((id) => toV2Player(allocated.find((r) => r.memberId === id)!))
+      : undefined;
+    const fixedV3 = birthday
+      ? birthday.memberIds.map((id) => {
+          const registration = allocated.find((r) => r.memberId === id)!;
+          return toDrawPlayerV3({
+            id: registration.memberId,
+            baseRating: registration.member.baseRating,
+            attackRating: registration.member.attackRating!,
+            defenseRating: registration.member.defenseRating!,
+            physicalRating: registration.member.physicalRating!,
+            preferredRole: registration.member.preferredRole,
+          });
+        })
+      : undefined;
+
     if (advancedEnabled && completeness.complete && requestedStrategy) {
-      const v3Players = allocated.map((registration) =>
+      const v3Players = remainingAllocated.map((registration) =>
         toDrawPlayerV3({
           id: registration.memberId,
           baseRating: registration.member.baseRating,
@@ -273,12 +317,13 @@ async function createDrawLocked(
       );
       const generated = generateDrawOptionsV3({
         players: v3Players,
-        teamCount: plan.teamCount,
+        teamCount: remainingTeamCount,
         teamSize: session.teamSize,
         optionsCount: config.drawOptionsCount,
         minDifference: config.drawMinOptionDifference,
         rng: createRng(seed),
         strategy: requestedStrategy,
+        fixedTeam: fixedV3,
       });
       algorithmVersion = DRAW_ALGORITHM_VERSION_V3;
       balancingStrategy = generated.strategy;
@@ -300,12 +345,13 @@ async function createDrawLocked(
       }
       // Flag OFF or incomplete ratings: always v2. Never claim A/C was used.
       const generated = generateDrawOptions({
-        players: allocated.map(toV2Player),
-        teamCount: plan.teamCount,
+        players: remainingAllocated.map(toV2Player),
+        teamCount: remainingTeamCount,
         teamSize: session.teamSize,
         optionsCount: config.drawOptionsCount,
         minDifference: config.drawMinOptionDifference,
         rng: createRng(seed),
+        fixedTeam: fixedV2,
       });
       algorithmVersion = DRAW_ALGORITHM_VERSION;
       balancingStrategy = null;
@@ -363,6 +409,8 @@ async function createDrawLocked(
       balanceDiagnostics: diagnostics,
       createdByUserId: input.actorUserId,
       replacesDrawId: input.replacesDrawId,
+      birthdayDraftId: birthday?.draftId ?? null,
+      birthdayDraftVersion: birthday?.version ?? null,
       options: {
         create: options.map((option, optionIndex) => ({
           label: OPTION_LABELS[optionIndex]!,
@@ -371,13 +419,16 @@ async function createDrawLocked(
           teams: {
             create: [
               ...option.teams.map((team, teamIndex) => {
+                const isBirthday = Boolean(birthday) && teamIndex === 0;
                 const position = teamIndex + 1;
-                const identity = drawTeamIdentity(position);
+                const identity = isBirthday
+                  ? { name: "Panela", color: "#f59e0b" }
+                  : drawTeamIdentity(birthday ? position - 1 : position);
                 return {
                   position,
                   name: identity.name,
                   color: identity.color,
-                  kind: "REGULAR" as const,
+                  kind: isBirthday ? ("BIRTHDAY" as const) : ("REGULAR" as const),
                   strengthTotal: total(team),
                   players: { create: teamRows(team) },
                 };

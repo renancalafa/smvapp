@@ -1,0 +1,15 @@
+-- Panela de Aniversário v1: janela de seleção + fluxo SUBMITTED/REJECTED + revisão ADMIN.
+
+ALTER TYPE "BirthdayDraftStatus" ADD VALUE IF NOT EXISTS 'SUBMITTED';
+ALTER TYPE "BirthdayDraftStatus" ADD VALUE IF NOT EXISTS 'REJECTED';
+
+ALTER TABLE "BirthdayDraft"
+  ADD COLUMN IF NOT EXISTS "selectionWindowOpen" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "selectionOpenedAt" TIMESTAMPTZ(3),
+  ADD COLUMN IF NOT EXISTS "selectionOpenedByUserId" UUID,
+  ADD COLUMN IF NOT EXISTS "selectionClosedAt" TIMESTAMPTZ(3),
+  ADD COLUMN IF NOT EXISTS "selectionClosedByUserId" UUID,
+  ADD COLUMN IF NOT EXISTS "submittedAt" TIMESTAMPTZ(3),
+  ADD COLUMN IF NOT EXISTS "reviewedAt" TIMESTAMPTZ(3),
+  ADD COLUMN IF NOT EXISTS "reviewedByUserId" UUID,
+  ADD COLUMN IF NOT EXISTS "reviewReason" TEXT;
