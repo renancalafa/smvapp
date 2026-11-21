@@ -2,6 +2,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import {
   assertValidCelebrantSelection,
+  assertValidPartialPickSelection,
   assertValidPickSelection,
   isEligibleBirthdayCelebrant,
   isEligibleBirthdayTeammate,
@@ -306,7 +307,8 @@ export async function setBirthdayPicks(
     const celebrantIds = draft.celebrants.map((c) => c.memberId);
     const eligible = eligibleTeammateSet(regs);
     try {
-      assertValidPickSelection({
+      // Autosave may persist incomplete picks; confirm still requires a full team.
+      assertValidPartialPickSelection({
         celebrantIds,
         pickIds: pickMemberIds,
         eligibleIds: eligible,

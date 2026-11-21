@@ -21,6 +21,11 @@ export type BirthdayActionState =
   | { status: "done"; message: string }
   | undefined;
 
+/** Autosave return — includes draft version for optimistic client tracking. */
+export type BirthdayPicksActionState =
+  | { status: "error"; error: string }
+  | { status: "done"; message: string; version: number; unchanged: boolean };
+
 const INVALID = { status: "error" as const, error: "Requisição inválida." };
 const UNEXPECTED = "Não foi possível concluir agora. Tente novamente.";
 
@@ -87,24 +92,27 @@ export async function closeBirthdayWindowAction(
 }
 
 export async function setBirthdayPicksAction(
-  _prev: BirthdayActionState,
-  formData: FormData,
-): Promise<BirthdayActionState> {
+  sessionId: string,
+  pickMemberIds: string[],
+  expectedVersion: number,
+): Promise<BirthdayPicksActionState> {
   const viewer = await requireViewer();
-  const sessionId = formText(formData, "sessionId");
-  const versionRaw = formText(formData, "expectedVersion");
-  const expectedVersion = Number(versionRaw);
-  if (!isUuid(sessionId) || !Number.isInteger(expectedVersion) || expectedVersion < 1) return INVALID;
-  const picks = readIds(formData, "pickMemberId");
+  if (!isUuid(sessionId) || !Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    return INVALID;
+  }
+  const picks = pickMemberIds.filter((id) => isUuid(id));
+  if (picks.length !== pickMemberIds.length) return INVALID;
   try {
     const result = await setBirthdayPicks(viewer, sessionId, picks, expectedVersion);
-    refresh();
+    // No refresh() — client tracks version; avoids remount races during autosave.
     return {
       status: "done",
       message: result.unchanged ? "Seleção inalterada." : "Seleção atualizada.",
+      version: result.version,
+      unchanged: result.unchanged,
     };
   } catch (error) {
-    return failure("setBirthdayPicksAction", error);
+    return failure("setBirthdayPicksAction", error) as BirthdayPicksActionState;
   }
 }
 

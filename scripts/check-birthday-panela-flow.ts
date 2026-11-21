@@ -256,6 +256,30 @@ async function scenario(
     "aniversariantes",
   );
 
+  // Autosave: progressive partial picks (0 → 1 → full) with version bumps.
+  const autosaveEmpty = await birthday.setBirthdayPicks(c1Viewer, session.id, [], 1);
+  check("autosave aceita seleção vazia", autosaveEmpty.unchanged === true && autosaveEmpty.version === 1);
+  const autosavePartial = await birthday.setBirthdayPicks(
+    c1Viewer,
+    session.id,
+    [others[0]!.id],
+    autosaveEmpty.version,
+  );
+  check(
+    "autosave parcial bumpa versão",
+    autosavePartial.unchanged === false && autosavePartial.version === autosaveEmpty.version + 1,
+  );
+  await expectRejected(
+    "confirmação bloqueada com picks incompletos",
+    () => birthday.confirmBirthdayDraft(c1Viewer, session.id, autosavePartial.version),
+    "companheiro",
+  );
+  await expectRejected(
+    "autosave com versão stale",
+    () => birthday.setBirthdayPicks(c1Viewer, session.id, [others[1]!.id], autosaveEmpty.version),
+    "mudou",
+  );
+
   // Ensure at least one DAILY teammate when available (Guiga→Ciron case).
   const picks1Members = (() => {
     const base = others.slice(0, 4);
@@ -269,16 +293,16 @@ async function scenario(
     "seleção inclui diarista quando disponível",
     !daily[0] || !roster.some((r) => r.id === daily[0]!.id) || picks1.includes(daily[0]!.id),
   );
-  const set1 = await birthday.setBirthdayPicks(c1Viewer, session.id, picks1, 1);
-  check("1 celebrante salva 4 picks", set1.version === 2 && set1.unchanged === false);
+  const set1 = await birthday.setBirthdayPicks(c1Viewer, session.id, picks1, autosavePartial.version);
+  check("1 celebrante salva 4 picks", set1.version === autosavePartial.version + 1 && set1.unchanged === false);
 
   await expectRejected(
     "confirmação com versão stale",
-    () => birthday.confirmBirthdayDraft(c1Viewer, session.id, 1),
+    () => birthday.confirmBirthdayDraft(c1Viewer, session.id, set1.version - 1),
     "Versão",
   );
 
-  const conf1 = await birthday.confirmBirthdayDraft(c1Viewer, session.id, 2);
+  const conf1 = await birthday.confirmBirthdayDraft(c1Viewer, session.id, set1.version);
   check("1 celebrante submete ao confirmar", conf1.submitted === true);
   const submitted1 = await tx.birthdayDraft.findUniqueOrThrow({ where: { gameSessionId: session.id } });
   check("status SUBMITTED após 1 confirmação", submitted1.status === "SUBMITTED");

@@ -3,6 +3,7 @@
 //   npm run check:birthday-panela
 import {
   assertValidCelebrantSelection,
+  assertValidPartialPickSelection,
   assertValidPickSelection,
   isEligibleBirthdayCelebrant,
   isEligibleBirthdayPoolMember,
@@ -139,6 +140,41 @@ function eligibilityChecks() {
     assertValidCelebrantSelection({ celebrantIds: ["x"], eligibleIds: eligible }),
   );
 
+  assertValidPartialPickSelection({
+    celebrantIds: ["c1"],
+    pickIds: [],
+    eligibleIds: eligible,
+    teamSize: 5,
+  });
+  assertValidPartialPickSelection({
+    celebrantIds: ["c1"],
+    pickIds: ["p1", "p2"],
+    eligibleIds: eligible,
+    teamSize: 5,
+  });
+  assertValidPartialPickSelection({
+    celebrantIds: ["c1"],
+    pickIds: ["p1", "p2", "p3", "p4"],
+    eligibleIds: eligible,
+    teamSize: 5,
+  });
+  expectThrow("autosave acima do máximo", () =>
+    assertValidPartialPickSelection({
+      celebrantIds: ["c1"],
+      pickIds: ["p1", "p2", "p3", "p4", "p5"],
+      eligibleIds: eligible,
+      teamSize: 5,
+    }),
+  );
+  expectThrow("autosave com celebrante como pick", () =>
+    assertValidPartialPickSelection({
+      celebrantIds: ["c1"],
+      pickIds: ["c1"],
+      eligibleIds: eligible,
+      teamSize: 5,
+    }),
+  );
+
   assertValidPickSelection({
     celebrantIds: ["c1"],
     pickIds: ["p1", "p2", "p3", "p4"],
@@ -171,6 +207,14 @@ function eligibilityChecks() {
     assertValidPickSelection({
       celebrantIds: ["c1"],
       pickIds: ["p1", "p2", "p3"],
+      eligibleIds: eligible,
+      teamSize: 5,
+    }),
+  );
+  expectThrow("confirmação exige picks completos", () =>
+    assertValidPickSelection({
+      celebrantIds: ["c1"],
+      pickIds: ["p1"],
       eligibleIds: eligible,
       teamSize: 5,
     }),

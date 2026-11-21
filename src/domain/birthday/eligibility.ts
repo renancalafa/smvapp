@@ -63,7 +63,11 @@ export function assertValidCelebrantSelection(input: {
   }
 }
 
-export function assertValidPickSelection(input: {
+/**
+ * Draft/autosave validation: 0..needed unique eligible teammates (not celebrants).
+ * Full team completeness is enforced only on confirm/approve.
+ */
+export function assertValidPartialPickSelection(input: {
   celebrantIds: readonly string[];
   pickIds: readonly string[];
   eligibleIds: ReadonlySet<string>;
@@ -73,8 +77,8 @@ export function assertValidPickSelection(input: {
     celebrantCount: input.celebrantIds.length,
     teamSize: input.teamSize,
   });
-  if (input.pickIds.length !== needed) {
-    throw new Error(`Selecione exatamente ${needed} companheiro(s).`);
+  if (input.pickIds.length > needed) {
+    throw new Error(`Selecione no máximo ${needed} companheiro(s).`);
   }
   const unique = new Set(input.pickIds);
   if (unique.size !== input.pickIds.length) {
@@ -86,6 +90,22 @@ export function assertValidPickSelection(input: {
     if (!input.eligibleIds.has(id)) {
       throw new Error("Companheiro precisa ser participante elegível (não rotativo/ausente).");
     }
+  }
+}
+
+export function assertValidPickSelection(input: {
+  celebrantIds: readonly string[];
+  pickIds: readonly string[];
+  eligibleIds: ReadonlySet<string>;
+  teamSize: number;
+}): void {
+  const needed = requiredPickCount({
+    celebrantCount: input.celebrantIds.length,
+    teamSize: input.teamSize,
+  });
+  assertValidPartialPickSelection(input);
+  if (input.pickIds.length !== needed) {
+    throw new Error(`Selecione exatamente ${needed} companheiro(s).`);
   }
   const total = input.celebrantIds.length + input.pickIds.length;
   if (total !== input.teamSize) {
