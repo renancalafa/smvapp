@@ -15,6 +15,7 @@ export { isMaisNavActive, isNavHrefActive } from "@/domain/nav/mobile-active";
 
 export type NavIcon =
   | "home"
+  | "panela"
   | "live"
   | "rodada"
   | "historico"
@@ -24,10 +25,19 @@ export type NavIcon =
   | "account"
   | "finance"
   | "more";
-export type NavItem = { href: string; label: string; icon: NavIcon };
+export type NavItem = {
+  href: string;
+  label: string;
+  icon: NavIcon;
+  /** Celebrant action pending — gold attention styling (not a false CTA). */
+  attention?: boolean;
+};
 
 const ICON_PATHS: Record<NavIcon, string> = {
   home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z",
+  // Cake (birthday) — single path composite for stroke icons.
+  panela:
+    "M12 7v2m0-5.2a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6zM5 20h14v-1.5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2zm1.2-3.5c1-.9 2-1.4 2.9-1.4s2 .5 2.9 1.4c.9-.9 1.9-1.4 2.9-1.4s1.9.5 2.9 1.4M7 12.5V11a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.5",
   live: "M12 12a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm-5.3-1.5a5.3 5.3 0 0 1 10.6 0m-13.2 0a8.2 8.2 0 0 1 16.4 0",
   rodada: "M8 21h8M12 17v4M7 4h10l1 5H6zm1 5v3a4 4 0 0 0 8 0V9",
   historico: "M4 5h16M4 12h16M4 19h10",
@@ -104,27 +114,46 @@ export function BottomNav({
       >
         <ul
           className={
+            // +1 for the local "Mais" slot.
             items.length <= 1
               ? "grid grid-cols-2"
               : items.length === 2
                 ? "grid grid-cols-3"
                 : items.length === 3
                   ? "grid grid-cols-4"
-                  : "grid grid-cols-5"
+                  : items.length === 4
+                    ? "grid grid-cols-5"
+                    : "grid grid-cols-6"
           }
         >
           {items.map((item) => {
             const active = pathname !== null && isNavHrefActive(pathname, item.href);
+            const attention = Boolean(item.attention) && !active;
             return (
               <li key={item.href} className="min-w-0">
                 <Link
                   href={item.href}
                   {...(active ? { "aria-current": "page" as const } : {})}
-                  className={`flex min-h-16 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-[10px] font-medium leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold focus-visible:ring-inset sm:text-xs ${
-                    active ? "text-smv-gold-bright" : "text-white/55 active:text-smv-cream"
+                  aria-label={
+                    attention ? `${item.label} — ação pendente` : undefined
+                  }
+                  className={`relative flex min-h-16 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-[10px] font-medium leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold focus-visible:ring-inset sm:text-xs ${
+                    active
+                      ? "text-smv-gold-bright"
+                      : attention
+                        ? "smv-panela-nav-attention rounded-lg"
+                        : "text-white/55 active:text-smv-cream"
                   }`}
                 >
-                  <Icon name={item.icon} className="size-5 shrink-0 sm:size-6" />
+                  <span className="relative">
+                    <Icon name={item.icon} className="size-5 shrink-0 sm:size-6" />
+                    {attention ? (
+                      <span
+                        className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-smv-gold-bright ring-2 ring-smv-navy"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </span>
                   <span className="max-w-full truncate">{item.label}</span>
                 </Link>
               </li>
@@ -210,18 +239,30 @@ function AdminSideNavGroup({
 
 function SideNavLink({ item, pathname }: { item: NavItem; pathname: string | null }) {
   const active = pathname !== null && isNavHrefActive(pathname, item.href);
+  const attention = Boolean(item.attention) && !active;
   return (
     <li>
       <Link
         href={item.href}
         {...(active ? { "aria-current": "page" as const } : {})}
-        className={`flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold ${
+        aria-label={attention ? `${item.label} — ação pendente` : undefined}
+        className={`relative flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold ${
           active
             ? "bg-smv-gold/15 text-smv-gold-bright ring-1 ring-smv-gold/35"
-            : "text-white/65 hover:bg-white/8 hover:text-smv-cream"
+            : attention
+              ? "smv-panela-nav-attention"
+              : "text-white/65 hover:bg-white/8 hover:text-smv-cream"
         }`}
       >
-        <Icon name={item.icon} />
+        <span className="relative">
+          <Icon name={item.icon} />
+          {attention ? (
+            <span
+              className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-smv-gold-bright ring-2 ring-smv-navy"
+              aria-hidden="true"
+            />
+          ) : null}
+        </span>
         {item.label}
       </Link>
     </li>

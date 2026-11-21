@@ -9,6 +9,7 @@ import {
   restrictedMobileNavItems,
   shouldUseRestrictedNav,
 } from "@/domain/nav/restricted-nav";
+import { getCelebrantPanelaNav } from "@/server/modules/birthday/service";
 import { isRatingVotingEnabled } from "@/server/modules/ratings/queries";
 import { canSuggestOrVoteRatings } from "@/domain/ratings/eligibility";
 import type { NavItem } from "./app-nav";
@@ -28,10 +29,22 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     icon: nightItem.href === "/live" ? "live" : "rodada",
   };
 
-  // Mobile: 5 itens fixos (Início · Rodada/Ao Vivo · Histórico · Estatísticas · Mais).
+  // Mobile: Início · (Panela?) · Rodada/Ao Vivo · Histórico · Estatísticas · Mais.
   // Admin/Conta/Sair ficam no sheet "Mais". Desktop mantém a lateral completa.
   // Admin nas páginas ainda exige requireAdmin() — ocultar no UI não é a fronteira.
+  // Panela: só celebrantes de draft não cancelado; página ainda exige auth server-side.
   const isAdmin = viewer.member.role === "ADMIN";
+  const panelaNav = paymentRestricted
+    ? null
+    : await getCelebrantPanelaNav(viewer.group.id, viewer.member.id);
+  const panelaItem: NavItem | null = panelaNav
+    ? {
+        href: panelaNav.href,
+        label: "Panela",
+        icon: "panela",
+        attention: panelaNav.attention,
+      }
+    : null;
   const ratingVotingOn = await isRatingVotingEnabled(viewer.group.id);
   const showNiveis =
     !paymentRestricted &&
@@ -40,12 +53,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const niveisItem: NavItem = { href: "/niveis", label: "Níveis", icon: "levels" };
   const mobileItemsFull: NavItem[] = [
     { href: "/", label: "Início", icon: "home" },
+    ...(panelaItem ? [panelaItem] : []),
     nightNav,
     { href: "/historico", label: "Histórico", icon: "historico" },
     { href: "/stats", label: "Estatísticas", icon: "stats" },
   ];
   const desktopItemsFull: NavItem[] = [
     { href: "/", label: "Início", icon: "home" },
+    ...(panelaItem ? [panelaItem] : []),
     nightNav,
     { href: "/historico", label: "Histórico", icon: "historico" },
     { href: "/stats", label: "Estatísticas", icon: "stats" },
@@ -136,7 +151,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             <span className="truncate text-sm text-white/50">{viewer.group.name}</span>
           </div>
         </header>
-        <main className="mx-auto w-full max-w-3xl flex-1 px-4 pt-6 pb-[calc(5rem+env(safe-area-inset-bottom))] md:px-8 md:py-8">
+        <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-[calc(5rem+env(safe-area-inset-bottom))] md:px-8 md:py-8">
           {children}
         </main>
       </div>

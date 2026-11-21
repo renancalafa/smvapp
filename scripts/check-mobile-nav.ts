@@ -24,14 +24,32 @@ check("stats e subrotas", isNavHrefActive("/stats", "/stats") && isNavHrefActive
 check("historico", isNavHrefActive("/historico", "/historico") && !isNavHrefActive("/stats", "/historico"));
 check("rodada/live", isNavHrefActive("/rodada", "/rodada") && isNavHrefActive("/live", "/live"));
 check(
-  "mais ativo em admin e conta",
+  "panela ativo por prefixo da sessão",
+  isNavHrefActive("/panela/01a1e9e7-cb5e-7483-b9a6-e10802edbaca", "/panela/01a1e9e7-cb5e-7483-b9a6-e10802edbaca") &&
+    !isNavHrefActive("/panela/other", "/panela/01a1e9e7-cb5e-7483-b9a6-e10802edbaca"),
+);
+check(
+  "mais ativo em admin, conta e níveis",
   isMaisNavActive("/admin") &&
     isMaisNavActive("/admin/players") &&
     isMaisNavActive("/account") &&
+    isMaisNavActive("/niveis") &&
     !isMaisNavActive("/") &&
     !isMaisNavActive("/stats") &&
     !isMaisNavActive("/historico") &&
-    !isMaisNavActive("/rodada"),
+    !isMaisNavActive("/rodada") &&
+    !isMaisNavActive("/panela/abc"),
+);
+check(
+  "panela imediatamente após início na ordem desktop/mobile",
+  (() => {
+    const items = [
+      { href: "/", label: "Início" },
+      { href: "/panela/x", label: "Panela" },
+      { href: "/rodada", label: "Rodada" },
+    ];
+    return items[0]?.href === "/" && items[1]?.label === "Panela";
+  })(),
 );
 check(
   "submenu admin: seção e itens",

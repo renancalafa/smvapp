@@ -9,7 +9,14 @@ import {
   panelaMemberIds,
   requiredPickCount,
 } from "@/domain/birthday/eligibility";
-import { assessBirthdayStrength } from "@/domain/birthday/target";
+import {
+  chooseCelebrantPanelaNav,
+  type CelebrantPanelaNavChoice,
+} from "@/domain/birthday/nav";
+import {
+  assessBirthdayStrength,
+  birthdayTeamOverallTarget,
+} from "@/domain/birthday/target";
 import { writeAuditLog } from "@/server/audit";
 import type { Viewer } from "@/server/auth/dal";
 import { db } from "@/server/db";
@@ -621,10 +628,13 @@ export type BirthdayDraftView = {
   celebrants: { memberId: string; name: string; overall: number; confirmed: boolean }[];
   picks: { memberId: string; name: string; overall: number }[];
   requiredPicks: number;
+  /** Always available for live client summary (even before picks are complete). */
+  target: number;
   strength: ReturnType<typeof assessBirthdayStrength> | null;
   eligible: { memberId: string; name: string; overall: number }[];
   canEditAsCelebrant: boolean;
   viewerIsCelebrant: boolean;
+  viewerHasConfirmed: boolean;
 };
 
 export async function getBirthdayDraftView(
@@ -692,6 +702,9 @@ export async function getBirthdayDraftView(
     ? plan.teamCount
     : Math.max(1, Math.floor(draft.gameSession.maxPlayers / draft.gameSession.teamSize));
 
+  const participantOveralls = participants.map((r) => r.member.baseRating);
+  const target = birthdayTeamOverallTarget({ participantOveralls, numberOfTeams });
+
   const teamIds = panelaMemberIds({ celebrantIds, pickIds });
   const strength =
     teamIds.length === draft.gameSession.teamSize
@@ -699,12 +712,13 @@ export async function getBirthdayDraftView(
           teamOveralls: teamIds.map(
             (id) => regs.find((r) => r.memberId === id)?.member.baseRating ?? 0,
           ),
-          participantOveralls: participants.map((r) => r.member.baseRating),
+          participantOveralls,
           numberOfTeams,
         })
       : null;
 
   const viewerIsCelebrant = celebrantIds.includes(viewerMemberId);
+  const viewerHasConfirmed = viewerIsCelebrant && approvals.has(viewerMemberId);
   const canEditAsCelebrant =
     viewerIsCelebrant &&
     draft.selectionWindowOpen &&
@@ -734,6 +748,7 @@ export async function getBirthdayDraftView(
       celebrantCount: celebrantIds.length,
       teamSize: draft.gameSession.teamSize,
     }),
+    target,
     strength,
     eligible: eligibleRegs
       .filter((r) => !celebrantIds.includes(r.memberId))
@@ -742,10 +757,60 @@ export async function getBirthdayDraftView(
         name: nameOf(r.member),
         overall: r.member.baseRating,
       }))
-      .sort((a, b) => b.overall - a.overall || a.name.localeCompare(b.name)),
+      .sort((a, b) => b.overall - a.overall || a.name.localeCompare(b.name, "pt-BR")),
     canEditAsCelebrant,
     viewerIsCelebrant,
+    viewerHasConfirmed,
   };
+}
+
+/**
+ * Celebrant-only nav entry. Null when the viewer is not a celebrant on any
+ * non-cancelled draft. Server pages still enforce access independently.
+ */
+export async function getCelebrantPanelaNav(
+  groupId: string,
+  memberId: string,
+): Promise<CelebrantPanelaNavChoice | null> {
+  const rows = await db.birthdayDraftCelebrant.findMany({
+    where: {
+      memberId,
+      birthdayDraft: {
+        status: { not: "CANCELLED" },
+        gameSession: { groupId },
+      },
+    },
+    select: {
+      birthdayDraft: {
+        select: {
+          gameSessionId: true,
+          status: true,
+          version: true,
+          selectionWindowOpen: true,
+          updatedAt: true,
+          approvals: {
+            select: { memberId: true, version: true },
+          },
+        },
+      },
+    },
+  });
+
+  const candidates = rows.map((row) => {
+    const draft = row.birthdayDraft;
+    const viewerConfirmed = draft.approvals.some(
+      (a) => a.memberId === memberId && a.version === draft.version,
+    );
+    return {
+      sessionId: draft.gameSessionId,
+      status: draft.status,
+      selectionWindowOpen: draft.selectionWindowOpen,
+      viewerConfirmed,
+      updatedAtMs: draft.updatedAt.getTime(),
+    };
+  });
+
+  return chooseCelebrantPanelaNav(candidates);
 }
 
 /** Admin session page: draft view (if any) + celebrant candidate roster. */

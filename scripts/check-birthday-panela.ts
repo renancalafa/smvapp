@@ -11,6 +11,11 @@ import {
   panelaMemberIds,
   requiredPickCount,
 } from "../src/domain/birthday/eligibility";
+import { groupPlayersByOverall } from "../src/domain/birthday/group-by-overall";
+import {
+  celebrantPanelaNeedsAttention,
+  chooseCelebrantPanelaNav,
+} from "../src/domain/birthday/nav";
 import {
   assessBirthdayStrength,
   birthdayTeamOverallTarget,
@@ -360,9 +365,77 @@ function fixedTeamBalanceV3(strategy: "A" | "C") {
   );
 }
 
+function uiHelperChecks() {
+  const bands = groupPlayersByOverall([
+    { memberId: "z", name: "Zeca", overall: 5 },
+    { memberId: "a", name: "Ana", overall: 5 },
+    { memberId: "c", name: "Ciron", overall: 4 },
+    { memberId: "b", name: "Bruno", overall: 3 },
+  ]);
+  check("agrupa 5→3 estrelas", bands.map((b) => b.overall).join(",") === "5,4,3");
+  check(
+    "nomes A→Z dentro da faixa 5",
+    bands[0]!.players.map((p) => p.name).join(",") === "Ana,Zeca",
+  );
+  check(
+    "label 1 estrela singular",
+    groupPlayersByOverall([{ memberId: "x", name: "X", overall: 1 }])[0]!.label ===
+      "1 estrela",
+  );
+
+  check(
+    "atenção só com janela aberta + BUILDING + não confirmou",
+    celebrantPanelaNeedsAttention({
+      status: "BUILDING",
+      selectionWindowOpen: true,
+      viewerConfirmed: false,
+    }) &&
+      !celebrantPanelaNeedsAttention({
+        status: "BUILDING",
+        selectionWindowOpen: true,
+        viewerConfirmed: true,
+      }) &&
+      !celebrantPanelaNeedsAttention({
+        status: "SUBMITTED",
+        selectionWindowOpen: false,
+        viewerConfirmed: true,
+      }),
+  );
+
+  const nav = chooseCelebrantPanelaNav([
+    {
+      sessionId: "old-final",
+      status: "FINALIZED",
+      selectionWindowOpen: false,
+      viewerConfirmed: true,
+      updatedAtMs: 100,
+    },
+    {
+      sessionId: "needs-action",
+      status: "BUILDING",
+      selectionWindowOpen: true,
+      viewerConfirmed: false,
+      updatedAtMs: 50,
+    },
+    {
+      sessionId: "submitted",
+      status: "SUBMITTED",
+      selectionWindowOpen: false,
+      viewerConfirmed: true,
+      updatedAtMs: 200,
+    },
+  ]);
+  check("nav prioriza ação pendente", nav?.sessionId === "needs-action" && nav.attention === true);
+  check(
+    "nav href /panela/:id",
+    nav?.href === "/panela/needs-action",
+  );
+}
+
 function main() {
   eligibilityChecks();
   targetChecks();
+  uiHelperChecks();
   fixedTeamBalanceV2();
   fixedTeamBalanceV3("A");
   fixedTeamBalanceV3("C");

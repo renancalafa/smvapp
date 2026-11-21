@@ -2,10 +2,17 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BIRTHDAY_STATUS_LABEL } from "@/domain/birthday/labels";
-import { formatOverallTarget } from "@/domain/birthday/target";
+import {
+  darkAlertWarn,
+  darkBackLink,
+  darkBody,
+  darkMuted,
+  darkTitle,
+} from "@/lib/ui/dark-surfaces";
 import { requireViewer } from "@/server/auth/dal";
 import { getBirthdayDraftView } from "@/server/modules/birthday/service";
 import { isUuid } from "@/server/modules/members/validation";
+import { PanelaCakeIcon, PlayerMiniCard, StatusPill, StrengthMeter } from "../panela-ui";
 import { PanelaPickForm } from "./panela-pick-form";
 
 export const metadata: Metadata = { title: "Panela de Aniversário" };
@@ -23,84 +30,118 @@ export default async function PanelaPlayerPage({
   if (!draft) notFound();
   if (!draft.viewerIsCelebrant && viewer.member.role !== "ADMIN") notFound();
 
+  const statusLabel = BIRTHDAY_STATUS_LABEL[draft.status] ?? draft.status;
+
   return (
-    <section className="mx-auto flex w-full max-w-lg flex-col gap-4 px-4 py-6">
-      <div>
-        <Link href="/" className="text-sm text-zinc-400">
-          ‹ Início
-        </Link>
-        <h1 className="text-xl font-semibold text-white">Panela de Aniversário</h1>
-        <p className="text-sm text-zinc-400">
-          {BIRTHDAY_STATUS_LABEL[draft.status] ?? draft.status} · v{draft.version}
-          {draft.selectionWindowOpen ? " · seleção aberta" : " · seleção fechada"}
-        </p>
+    <section className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+      <div className="flex flex-col gap-3 border-b border-white/10 pb-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <Link href="/" className={darkBackLink}>
+            ‹ Início
+          </Link>
+          <div className="mt-2 flex items-center gap-2.5">
+            <span className="flex size-10 items-center justify-center rounded-xl bg-smv-gold/15 text-smv-gold-bright ring-1 ring-smv-gold/35">
+              <PanelaCakeIcon className="size-5" />
+            </span>
+            <div>
+              <h1 className={darkTitle}>Panela de Aniversário</h1>
+              <p className={`${darkMuted} mt-0.5`}>
+                v{draft.version}
+                {draft.selectionWindowOpen ? " · seleção aberta" : " · seleção fechada"}
+              </p>
+            </div>
+          </div>
+        </div>
+        <StatusPill status={draft.status} label={statusLabel} />
       </div>
 
       {draft.reviewReason && draft.status !== "FINALIZED" && draft.status !== "CANCELLED" && (
-        <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
-          Admin: {draft.reviewReason}
-        </p>
+        <p className={darkAlertWarn}>Admin: {draft.reviewReason}</p>
       )}
-
-      <div className="rounded-xl border border-white/10 bg-zinc-900/50 p-4 text-sm text-zinc-200">
-        <p className="text-zinc-400">Aniversariantes (fixos)</p>
-        <ul className="mt-1">
-          {draft.celebrants.map((c) => (
-            <li key={c.memberId}>
-              {c.name} <span className="text-amber-300">{"★".repeat(c.overall)}</span>
-              {c.confirmed ? " · ok" : ""}
-            </li>
-          ))}
-        </ul>
-        {draft.strength && (
-          <p className="mt-3">
-            Soma Overall: <strong>{draft.strength.teamSum}</strong> · alvo{" "}
-            <strong>{formatOverallTarget(draft.strength.target)}</strong>
-            {draft.strength.overTarget && (
-              <span className="block text-amber-300">
-                Acima do alvo (+{draft.strength.delta.toFixed(2)}) — aviso apenas.
-              </span>
-            )}
-          </p>
-        )}
-      </div>
 
       {draft.canEditAsCelebrant ? (
         <PanelaPickForm
           sessionId={sessionId}
           version={draft.version}
           requiredPicks={draft.requiredPicks}
+          target={draft.target}
+          celebrants={draft.celebrants}
           eligible={draft.eligible}
           selectedIds={draft.picks.map((p) => p.memberId)}
           strength={draft.strength}
         />
       ) : (
-        <div className="rounded-xl border border-white/10 p-4 text-sm text-zinc-300">
-          <p className="text-zinc-400">Companheiros escolhidos</p>
-          <ul>
-            {draft.picks.map((p) => (
-              <li key={p.memberId}>
-                {p.name} {"★".repeat(p.overall)}
-              </li>
-            ))}
-          </ul>
-          {draft.viewerIsCelebrant &&
-            !draft.celebrants.find((c) => c.memberId === viewer.member.id)?.confirmed &&
-            draft.picks.length === draft.requiredPicks &&
-            (draft.status === "BUILDING" || draft.status === "REJECTED") && (
-              <PanelaPickForm
-                sessionId={sessionId}
-                version={draft.version}
-                requiredPicks={draft.requiredPicks}
-                eligible={draft.eligible}
-                selectedIds={draft.picks.map((p) => p.memberId)}
-                strength={draft.strength}
-                confirmOnly
-              />
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-2xl border border-white/10 bg-smv-navy-card/80 p-4 ring-1 ring-white/5">
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-smv-gold">
+              Aniversariantes
+            </p>
+            <ul className="mt-3 flex flex-col gap-2">
+              {draft.celebrants.map((c) => (
+                <li key={c.memberId}>
+                  <PlayerMiniCard
+                    name={c.name}
+                    overall={c.overall}
+                    footnote={c.confirmed ? "Confirmou" : "Pendente"}
+                  />
+                </li>
+              ))}
+            </ul>
+            <p className="mt-4 text-xs font-semibold uppercase tracking-[0.14em] text-smv-gold">
+              Companheiros
+            </p>
+            {draft.picks.length === 0 ? (
+              <p className={`mt-3 ${darkBody}`}>Ainda sem escolhas salvas.</p>
+            ) : (
+              <ul className="mt-3 flex flex-col gap-2">
+                {draft.picks.map((p) => (
+                  <li key={p.memberId}>
+                    <PlayerMiniCard name={p.name} overall={p.overall} />
+                  </li>
+                ))}
+              </ul>
             )}
-          {!draft.selectionWindowOpen && draft.viewerIsCelebrant && (
-            <p className="mt-2 text-zinc-500">Aguarde o admin abrir a janela de seleção.</p>
-          )}
+          </div>
+          <div className="rounded-2xl border border-white/10 bg-gradient-to-b from-smv-navy-card to-smv-navy-deep p-4 ring-1 ring-white/5">
+            <StrengthMeter
+              teamSum={draft.strength?.teamSum ?? null}
+              target={draft.target}
+              overTarget={Boolean(draft.strength?.overTarget)}
+              delta={draft.strength?.delta ?? null}
+              remaining={Math.max(0, draft.requiredPicks - draft.picks.length)}
+              requiredPicks={draft.requiredPicks}
+              selectedCount={draft.picks.length}
+            />
+            {draft.viewerIsCelebrant &&
+              !draft.viewerHasConfirmed &&
+              draft.picks.length === draft.requiredPicks &&
+              (draft.status === "BUILDING" || draft.status === "REJECTED") && (
+                <PanelaPickForm
+                  sessionId={sessionId}
+                  version={draft.version}
+                  requiredPicks={draft.requiredPicks}
+                  target={draft.target}
+                  celebrants={draft.celebrants}
+                  eligible={draft.eligible}
+                  selectedIds={draft.picks.map((p) => p.memberId)}
+                  strength={draft.strength}
+                  confirmOnly
+                />
+              )}
+            {!draft.selectionWindowOpen &&
+              draft.viewerIsCelebrant &&
+              (draft.status === "BUILDING" || draft.status === "REJECTED") && (
+                <p className={`mt-3 ${darkMuted}`}>
+                  Aguarde o admin abrir a janela de seleção.
+                </p>
+              )}
+            {draft.status === "SUBMITTED" && (
+              <p className={`mt-3 ${darkMuted}`}>Enviada — aguardando aprovação do admin.</p>
+            )}
+            {draft.status === "FINALIZED" && (
+              <p className={`mt-3 ${darkMuted}`}>Aprovada — time fixo no sorteio.</p>
+            )}
+          </div>
         </div>
       )}
     </section>
