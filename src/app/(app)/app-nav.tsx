@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -83,6 +84,25 @@ function useHydratedPathname(): string | null {
   return hydrated ? pathname : null;
 }
 
+/** Inline pending hint — must be a Link descendant (useLinkStatus). */
+function NavPendingHint() {
+  const { pending } = useLinkStatus();
+  return (
+    <span
+      aria-hidden="true"
+      className={`pointer-events-none absolute inset-0 rounded-[inherit] bg-smv-gold/10 transition-opacity duration-150 ${
+        pending ? "opacity-100" : "opacity-0"
+      }`}
+    />
+  );
+}
+
+function navLinkPrefetch(item: NavItem): true | undefined {
+  // Dynamic /panela/[sessionId] is not auto-prefetched without a loading boundary;
+  // keep an explicit full prefetch so production soft-nav stays warm.
+  return item.icon === "panela" ? true : undefined;
+}
+
 /** Barra inferior fixa (5 itens), só no celular. */
 export function BottomNav({
   items,
@@ -133,6 +153,7 @@ export function BottomNav({
               <li key={item.href} className="min-w-0">
                 <Link
                   href={item.href}
+                  prefetch={navLinkPrefetch(item)}
                   {...(active ? { "aria-current": "page" as const } : {})}
                   aria-label={
                     attention ? `${item.label} — ação pendente` : undefined
@@ -145,6 +166,7 @@ export function BottomNav({
                         : "text-white/55 active:text-smv-cream"
                   }`}
                 >
+                  <NavPendingHint />
                   <span className="relative">
                     <Icon name={item.icon} className="size-5 shrink-0 sm:size-6" />
                     {attention ? (
@@ -154,7 +176,7 @@ export function BottomNav({
                       />
                     ) : null}
                   </span>
-                  <span className="max-w-full truncate">{item.label}</span>
+                  <span className="relative max-w-full truncate">{item.label}</span>
                 </Link>
               </li>
             );
@@ -244,6 +266,7 @@ function SideNavLink({ item, pathname }: { item: NavItem; pathname: string | nul
     <li>
       <Link
         href={item.href}
+        prefetch={navLinkPrefetch(item)}
         {...(active ? { "aria-current": "page" as const } : {})}
         aria-label={attention ? `${item.label} — ação pendente` : undefined}
         className={`relative flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold ${
@@ -254,6 +277,7 @@ function SideNavLink({ item, pathname }: { item: NavItem; pathname: string | nul
               : "text-white/65 hover:bg-white/8 hover:text-smv-cream"
         }`}
       >
+        <NavPendingHint />
         <span className="relative">
           <Icon name={item.icon} />
           {attention ? (
@@ -263,7 +287,7 @@ function SideNavLink({ item, pathname }: { item: NavItem; pathname: string | nul
             />
           ) : null}
         </span>
-        {item.label}
+        <span className="relative">{item.label}</span>
       </Link>
     </li>
   );
