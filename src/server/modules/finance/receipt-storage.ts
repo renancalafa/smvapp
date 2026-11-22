@@ -2,7 +2,9 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { unlink } from "node:fs/promises";
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -11,6 +13,7 @@ import {
 import {
   assertSafeReceiptStorageKey,
   buildReceiptStorageKey,
+  isProductionLikeEnv,
   resolveReceiptStorageMode,
   resolveS3ReceiptStorageConfig,
   type S3ReceiptStorageConfig,
@@ -39,6 +42,8 @@ export type ReceiptObjectStore = {
     mimeType: string;
   }): Promise<void>;
   getObject(storageKey: string): Promise<Buffer>;
+  /** Idempotente: objeto ausente não é erro. */
+  deleteObject(storageKey: string): Promise<void>;
 };
 
 let testStoreOverride: ReceiptObjectStore | null = null;
@@ -100,7 +105,7 @@ function getS3BucketAndClient(): { client: S3Client; bucket: string } {
   return { client: cachedS3.client, bucket: cachedS3.bucket };
 }
 
-function mapS3Failure(error: unknown, operation: "upload" | "download"): never {
+function mapS3Failure(error: unknown, operation: "upload" | "download" | "delete"): never {
   const name =
     error && typeof error === "object" && "name" in error
       ? String((error as { name?: string }).name)
@@ -155,7 +160,9 @@ function mapS3Failure(error: unknown, operation: "upload" | "download"): never {
   throw new UserFacingError(
     operation === "upload"
       ? "Falha ao enviar comprovante ao storage. Tente novamente."
-      : "Falha ao ler comprovante do storage. Tente novamente.",
+      : operation === "delete"
+        ? "Falha ao apagar comprovante no storage. Tente novamente."
+        : "Falha ao ler comprovante do storage. Tente novamente.",
   );
 }
 
@@ -179,6 +186,20 @@ async function getLocal(storageKey: string): Promise<Buffer> {
       throw new UserFacingError("Comprovante não encontrado no storage.");
     }
     throw new UserFacingError("Falha ao ler comprovante do storage. Tente novamente.");
+  }
+}
+
+async function deleteLocal(storageKey: string): Promise<void> {
+  const fullPath = path.join(/*turbopackIgnore: true*/ resolveStorageRoot(), storageKey);
+  try {
+    await unlink(/*turbopackIgnore: true*/ fullPath);
+  } catch (error) {
+    const code =
+      error && typeof error === "object" && "code" in error
+        ? String((error as { code?: string }).code)
+        : "";
+    if (code === "ENOENT") return;
+    throw new UserFacingError("Falha ao apagar comprovante no storage. Tente novamente.");
   }
 }
 
@@ -224,6 +245,34 @@ async function getS3(storageKey: string): Promise<Buffer> {
   }
 }
 
+async function deleteS3(storageKey: string): Promise<void> {
+  const { client, bucket } = getS3BucketAndClient();
+  try {
+    await client.send(
+      new DeleteObjectCommand({
+        Bucket: bucket,
+        Key: storageKey,
+      }),
+    );
+  } catch (error) {
+    // S3/R2 DeleteObject é idempotente para chave ausente na maioria dos casos;
+    // ainda assim mapeamos falhas de auth/rede.
+    const name =
+      error && typeof error === "object" && "name" in error
+        ? String((error as { name?: string }).name)
+        : "";
+    const httpStatus =
+      error && typeof error === "object" && "$metadata" in error
+        ? Number(
+            (error as { $metadata?: { httpStatusCode?: number } }).$metadata
+              ?.httpStatusCode ?? 0,
+          )
+        : 0;
+    if (name === "NoSuchKey" || name === "NotFound" || httpStatus === 404) return;
+    mapS3Failure(error, "delete");
+  }
+}
+
 function resolveStore(): ReceiptObjectStore {
   if (testStoreOverride) return testStoreOverride;
 
@@ -232,6 +281,7 @@ function resolveStore(): ReceiptObjectStore {
     return {
       putObject: async ({ storageKey, bytes }) => putLocal(storageKey, bytes),
       getObject: async (storageKey) => getLocal(storageKey),
+      deleteObject: async (storageKey) => deleteLocal(storageKey),
     };
   }
 
@@ -239,6 +289,7 @@ function resolveStore(): ReceiptObjectStore {
   return {
     putObject: async ({ storageKey, bytes, mimeType }) => putS3(storageKey, bytes, mimeType),
     getObject: async (storageKey) => getS3(storageKey),
+    deleteObject: async (storageKey) => deleteS3(storageKey),
   };
 }
 
@@ -317,5 +368,32 @@ export async function readReceiptObject(storageKey: string): Promise<Buffer> {
   } catch (error) {
     if (error instanceof UserFacingError) throw error;
     throw new UserFacingError("Falha ao ler comprovante do storage. Tente novamente.");
+  }
+}
+
+/**
+ * Remove objeto privado do storage. Idempotente se a chave já não existir.
+ * Sempre valida a chave antes de qualquer I/O.
+ */
+export async function deleteReceiptObject(storageKey: string): Promise<void> {
+  assertRuntimeStorageConfigured();
+
+  const keyError = assertSafeReceiptStorageKey(storageKey);
+  if (keyError) throw new UserFacingError(keyError);
+
+  // Local-only E2E hook: force storage delete failure without touching cloud buckets.
+  if (
+    process.env.SMV_RECEIPT_FORCE_DELETE_FAILURE === "1" &&
+    !isProductionLikeEnv(process.env)
+  ) {
+    throw new UserFacingError("Falha forçada de delete (teste local).");
+  }
+
+  const store = resolveStore();
+  try {
+    await store.deleteObject(storageKey);
+  } catch (error) {
+    if (error instanceof UserFacingError) throw error;
+    throw new UserFacingError("Falha ao apagar comprovante no storage. Tente novamente.");
   }
 }

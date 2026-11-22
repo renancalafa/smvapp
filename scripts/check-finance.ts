@@ -309,6 +309,43 @@ function domainChecks() {
     "movimentações sem toISOString em datetime-local",
     !financeFormsSrc.includes("toISOString().slice(0, 16)"),
   );
+  const financeCorrectionsSrc = readFileSync(
+    path.resolve("src/app/(app)/admin/financeiro/finance-corrections.tsx"),
+    "utf8",
+  );
+  check(
+    "UI correções: estornar pagamento",
+    financeCorrectionsSrc.includes("Estornar pagamento") &&
+      financeCorrectionsSrc.includes("reversePaymentForm"),
+  );
+  check(
+    "UI correções: cancelar mensalidade",
+    financeCorrectionsSrc.includes("Cancelar mensalidade") &&
+      financeCorrectionsSrc.includes("cancelMonthlyFeeChargeForm"),
+  );
+  check(
+    "UI correções: apagar comprovante",
+    financeCorrectionsSrc.includes("Apagar comprovante") &&
+      financeCorrectionsSrc.includes("deletePaymentReceiptForm"),
+  );
+  check(
+    "UI correções: limpeza storage pendente",
+    financeCorrectionsSrc.includes("STORAGE_DELETE_PENDING") &&
+      financeCorrectionsSrc.includes("retryPendingReceiptStorageDeletesForm"),
+  );
+  check(
+    "UI correções não expõe storageKey",
+    !financeCorrectionsSrc.includes("storageKey"),
+  );
+  const adminFinancePageSrc = readFileSync(
+    path.resolve("src/app/(app)/admin/financeiro/page.tsx"),
+    "utf8",
+  );
+  check(
+    "UI admin financeiro monta painel de correções",
+    adminFinancePageSrc.includes("FinanceCorrectionsPanel") &&
+      adminFinancePageSrc.includes("getAdminFinanceCorrections"),
+  );
   const formActionsSrc = readFileSync(
     path.resolve("src/server/modules/finance/form-actions.ts"),
     "utf8",
@@ -317,6 +354,10 @@ function domainChecks() {
     "form-actions parseia paidAt no fuso do grupo",
     formActionsSrc.includes("zonedDateTimeFromDatetimeLocal") &&
       formActionsSrc.includes("parseGroupDatetimeLocal"),
+  );
+  check(
+    "form-actions retry limpeza storage",
+    formActionsSrc.includes("retryPendingReceiptStorageDeletesForm"),
   );
 
   const formSrc = readFileSync(
@@ -861,6 +902,7 @@ async function receiptStorageAdapterChecks() {
   const objects = new Map<string, { bytes: Buffer; mimeType: string }>();
   let failNextPut: Error | null = null;
 
+  let failNextDelete: Error | null = null;
   const adapter = {
     async putObject({
       storageKey,
@@ -887,6 +929,14 @@ async function receiptStorageAdapterChecks() {
       const row = objects.get(storageKey);
       if (!row) throw new UserFacingError("Comprovante não encontrado no storage.");
       return Buffer.from(row.bytes);
+    },
+    async deleteObject(storageKey: string) {
+      if (failNextDelete) {
+        const err = failNextDelete;
+        failNextDelete = null;
+        throw err;
+      }
+      objects.delete(storageKey);
     },
   };
   storage.setReceiptObjectStoreForTests(adapter);
@@ -999,8 +1049,43 @@ async function receiptStorageAdapterChecks() {
     check(
       "s3 mode não faz fallback para local",
       storageSrc.includes("nunca cai para filesystem local") &&
-        storageSrc.includes("IfNoneMatch"),
+        storageSrc.includes("IfNoneMatch") &&
+        storageSrc.includes("DeleteObjectCommand"),
     );
+
+    const delKey = (
+      await storage.storeReceiptObject({
+        groupId,
+        chargeId,
+        mimeType: "image/jpeg",
+        originalFilename: "del.jpg",
+        bytes: Buffer.from([0xff, 0xd8, 0xff, 0x02, 0xd9]),
+      })
+    ).storageKey;
+    await storage.deleteReceiptObject(delKey);
+    check("mock S3 delete remove objeto", !objects.has(delKey));
+    await storage.deleteReceiptObject(delKey);
+    check("mock S3 delete idempotente", true);
+
+    failNextDelete = new UserFacingError(
+      "Falha ao apagar comprovante no storage. Tente novamente.",
+    );
+    const delKey2 = (
+      await storage.storeReceiptObject({
+        groupId,
+        chargeId,
+        mimeType: "image/jpeg",
+        originalFilename: "del2.jpg",
+        bytes: Buffer.from([0xff, 0xd8, 0xff, 0x03, 0xd9]),
+      })
+    ).storageKey;
+    let delFail = false;
+    try {
+      await storage.deleteReceiptObject(delKey2);
+    } catch (error) {
+      delFail = error instanceof UserFacingError && error.message.includes("apagar");
+    }
+    check("mock S3 delete failure mapeada", delFail && objects.has(delKey2));
   } finally {
     storage.setReceiptObjectStoreForTests(null);
   }
@@ -2695,6 +2780,224 @@ async function scenario(tx: Tx) {
     !JSON.stringify(board).includes("storageKey") && !JSON.stringify(board).includes("pixKey"),
   );
 
+  // --- cancelMonthlyFeeCharge + receipt delete (go-live tools) ---
+  const cancelMod = await import("../src/server/modules/finance/cancel-monthly-charge");
+  const receiptsMod = await import("../src/server/modules/finance/receipts");
+  const { evaluateFinancialAccess: evalAccess } = await import(
+    "../src/domain/finance/accessPolicy"
+  );
+  const {
+    isReceiptEligibleForDeletion,
+    parseReceiptStorageDeletePendingReason,
+    buildReceiptStorageDeletePendingReason,
+  } = await import("../src/domain/finance/receiptDeletion");
+
+  check(
+    "receipt deletion eligibility: REVERSED ok",
+    isReceiptEligibleForDeletion({ chargeStatus: "PENDING", paymentStatus: "REVERSED" }),
+  );
+  check(
+    "receipt deletion eligibility: CANCELLED charge ok",
+    isReceiptEligibleForDeletion({ chargeStatus: "CANCELLED", paymentStatus: null }),
+  );
+  check(
+    "receipt deletion eligibility: CONFIRMED blocked",
+    !isReceiptEligibleForDeletion({ chargeStatus: "PAID", paymentStatus: "CONFIRMED" }),
+  );
+  const pendingReason = buildReceiptStorageDeletePendingReason({
+    adminReason: "teste",
+    storageKey: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/cccccccc-cccc-cccc-cccc-cccccccccccc.jpg",
+    markedAtIso: "2026-11-18T00:00:00.000Z",
+  });
+  check(
+    "receipt pending marker roundtrip",
+    parseReceiptStorageDeletePendingReason(pendingReason)?.adminReason === "teste",
+  );
+
+  const heitorCharge = await tx.charge.findFirst({
+    where: {
+      groupId: ctx.group.id,
+      memberId: ctx.payer2.id,
+      type: "MONTHLY_FEE",
+      status: "PENDING",
+    },
+  });
+  check("há cobrança mensal PENDING para cancelar", heitorCharge != null);
+  if (heitorCharge) {
+    const cancelled = await cancelMod.cancelMonthlyFeeCharge(adminViewer, {
+      chargeId: heitorCharge.id,
+      reason: "Go-live teste: cancelar dívida",
+      operationId: randomUUID(),
+    });
+    check("cancelMonthlyFeeCharge ok", cancelled.alreadyCancelled === false);
+    const again = await cancelMod.cancelMonthlyFeeCharge(adminViewer, {
+      chargeId: heitorCharge.id,
+      reason: "Go-live teste: cancelar dívida",
+      operationId: randomUUID(),
+    });
+    check("cancelMonthlyFeeCharge idempotente", again.alreadyCancelled === true);
+    const row = await tx.charge.findUniqueOrThrow({ where: { id: heitorCharge.id } });
+    check("charge CANCELLED preservada", row.status === "CANCELLED" && row.cancelReason != null);
+    check(
+      "cancelamento sem cash novo",
+      (await tx.cashTransaction.count({
+        where: { groupId: ctx.group.id, reason: "Go-live teste: cancelar dívida" },
+      })) === 0,
+    );
+    const accessAfter = evalAccess({
+      role: "PLAYER",
+      financeAccessLocksEnabled: true,
+      charges: [
+        {
+          id: row.id,
+          type: "MONTHLY_FEE",
+          amountCents: row.amountCents,
+          paidCents: 0,
+          status: "CANCELLED",
+          isActivated: true,
+          createdAt: row.createdAt,
+          billingCycleId: row.billingCycleId,
+        },
+      ],
+      grants: [],
+      dailyChargesAfterGrant: [],
+      now: new Date(),
+    });
+    check("acesso full após cancelamento", accessAfter.mode === "full");
+  }
+
+  // Pagamento confirmado bloqueia cancel; após estornar TODOS os CONFIRMED, cancela.
+  const chargeWithConfirmed = await tx.charge.findFirst({
+    where: {
+      groupId: ctx.group.id,
+      memberId: ctx.payer1.id,
+      type: "MONTHLY_FEE",
+      payments: { some: { status: "CONFIRMED" } },
+    },
+  });
+  check("há charge com pagamento CONFIRMED", chargeWithConfirmed != null);
+  if (chargeWithConfirmed) {
+    let blocked = false;
+    try {
+      await cancelMod.cancelMonthlyFeeCharge(adminViewer, {
+        chargeId: chargeWithConfirmed.id,
+        reason: "não deve",
+        operationId: randomUUID(),
+      });
+    } catch (error) {
+      blocked = error instanceof UserFacingError;
+    }
+    check("cancel rejeita com pagamento confirmado", blocked);
+
+    const confirmedPays = await tx.payment.findMany({
+      where: { chargeId: chargeWithConfirmed.id, status: "CONFIRMED" },
+      select: { id: true },
+    });
+    check("pagamentos confirmados existem para estorno", confirmedPays.length > 0);
+    for (const pay of confirmedPays) {
+      await payments.reversePayment(adminViewer, {
+        paymentId: pay.id,
+        reason: "Go-live teste: estorno",
+        operationId: randomUUID(),
+      });
+    }
+    const afterReverse = await tx.charge.findUniqueOrThrow({
+      where: { id: chargeWithConfirmed.id },
+    });
+    check("após estornos charge fica PENDING", afterReverse.status === "PENDING");
+    const stillConfirmed = await tx.payment.count({
+      where: { chargeId: chargeWithConfirmed.id, status: "CONFIRMED" },
+    });
+    check("nenhum CONFIRMED restante", stillConfirmed === 0);
+    const cancelAfter = await cancelMod.cancelMonthlyFeeCharge(adminViewer, {
+      chargeId: chargeWithConfirmed.id,
+      reason: "Go-live teste: cancel pós-estorno",
+      operationId: randomUUID(),
+    });
+    check("cancel após estorno ok", cancelAfter.alreadyCancelled === false);
+
+    const reversedPay = await tx.payment.findFirst({
+      where: { chargeId: chargeWithConfirmed.id, status: "REVERSED" },
+    });
+    check("há payment REVERSED para receipt test", reversedPay != null);
+    if (reversedPay) {
+      const storage = await import("../src/server/modules/finance/receipt-storage");
+      const key = `${ctx.group.id}/${chargeWithConfirmed.id}/${randomUUID()}.jpg`;
+      const objects = new Map<string, Buffer>([[key, Buffer.from("img")]]);
+      let deleteFailsOnce = true;
+      storage.setReceiptObjectStoreForTests({
+        async putObject() {},
+        async getObject(k) {
+          const b = objects.get(k);
+          if (!b) throw new UserFacingError("missing");
+          return b;
+        },
+        async deleteObject(k) {
+          if (deleteFailsOnce) {
+            deleteFailsOnce = false;
+            throw new UserFacingError("Falha ao apagar comprovante no storage. Tente novamente.");
+          }
+          objects.delete(k);
+        },
+      });
+      try {
+        const created = await tx.paymentReceipt.create({
+          data: {
+            groupId: ctx.group.id,
+            chargeId: chargeWithConfirmed.id,
+            memberId: ctx.payer1.id,
+            uploadedByUserId: ctx.payer1.user.id,
+            storageKey: key,
+            mimeType: "image/jpeg",
+            byteSize: 3,
+            originalFilename: "t.jpg",
+            contentSha256: randomUUID().replace(/-/g, ""),
+            status: "APPROVED",
+            paymentId: reversedPay.id,
+            reviewedAt: new Date(),
+            reviewedByUserId: ctx.admin.user.id,
+          },
+        });
+        let authBlocked = false;
+        try {
+          await receiptsMod.deletePaymentReceipt(playerViewer, {
+            receiptId: created.id,
+            reason: "jogador não pode",
+            operationId: randomUUID(),
+          });
+        } catch (error) {
+          authBlocked = error instanceof UserFacingError;
+        }
+        check("receipt delete exige ADMIN", authBlocked);
+
+        const pending = await receiptsMod.deletePaymentReceipt(adminViewer, {
+          receiptId: created.id,
+          reason: "Go-live: storage fail",
+          operationId: randomUUID(),
+        });
+        check("receipt delete storage fail → pending", pending.pendingStorageCleanup === true);
+        const marked = await tx.paymentReceipt.findUniqueOrThrow({ where: { id: created.id } });
+        check("receipt SUPERSEDED enquanto pending", marked.status === "SUPERSEDED");
+        check("objeto ainda no storage após falha", objects.has(key));
+        const retried = await receiptsMod.deletePaymentReceipt(adminViewer, {
+          receiptId: created.id,
+          reason: "Go-live: retry",
+          operationId: randomUUID(),
+        });
+        check("receipt delete retry ok", retried.storageDeleted && !retried.pendingStorageCleanup);
+        check("objeto removido após retry", !objects.has(key));
+        const dup = await receiptsMod.deletePaymentReceipt(adminViewer, {
+          receiptId: created.id,
+          reason: "Go-live: retry",
+          operationId: randomUUID(),
+        });
+        check("receipt delete duplicado = alreadyDeleted", dup.alreadyDeleted);
+      } finally {
+        storage.setReceiptObjectStoreForTests(null);
+      }
+    }
+  }
+
   const audits = await tx.auditLog.count({
     where: {
       groupId: ctx.group.id,
@@ -2705,6 +3008,8 @@ async function scenario(tx: Tx) {
           "PAYMENT_CONFIRMED",
           "PAYMENT_RECEIPT_UPLOADED",
           "PAYMENT_RECEIPT_APPROVED",
+          "CHARGE_CANCELLED",
+          "PAYMENT_REVERSED",
         ],
       },
     },

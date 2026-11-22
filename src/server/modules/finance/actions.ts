@@ -13,6 +13,8 @@ import { initializeFinance } from "./initialize";
 import { recordFieldCost, reverseCashTransaction, recordOtherExpense, recordCashAdjustment } from "./cash";
 import { approveBillingCredit } from "./credits";
 import { setMemberFeeExempt, updateFinanceSettings } from "./settings";
+import { cancelMonthlyFeeCharge } from "./cancel-monthly-charge";
+import { deletePaymentReceipt } from "./receipts";
 
 function formText(formData: FormData, key: string): string {
   return String(formData.get(key) ?? "").trim();
@@ -165,6 +167,34 @@ export async function reversePaymentAction(formData: FormData) {
     return { ok: true as const, result };
   } catch (error) {
     return failure("reversePaymentAction", error);
+  }
+}
+
+export async function cancelMonthlyFeeChargeAction(formData: FormData) {
+  try {
+    const viewer = await requireAdminAction();
+    const result = await cancelMonthlyFeeCharge(viewer, {
+      chargeId: formText(formData, "chargeId"),
+      reason: formText(formData, "reason"),
+      operationId: operationIdOf(formData),
+    });
+    return { ok: true as const, result };
+  } catch (error) {
+    return failure("cancelMonthlyFeeChargeAction", error);
+  }
+}
+
+export async function deletePaymentReceiptAction(formData: FormData) {
+  try {
+    const viewer = await requireAdminAction();
+    const result = await deletePaymentReceipt(viewer, {
+      receiptId: formText(formData, "receiptId"),
+      reason: formText(formData, "reason"),
+      operationId: operationIdOf(formData),
+    });
+    return { ok: true as const, result };
+  } catch (error) {
+    return failure("deletePaymentReceiptAction", error);
   }
 }
 

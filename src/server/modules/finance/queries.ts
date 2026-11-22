@@ -324,6 +324,285 @@ export async function getCycleDetail(groupId: string, cycleId: string) {
   });
 }
 
+export type AdminFinanceCorrections = {
+  confirmedPayments: Array<{
+    id: string;
+    amountCents: number;
+    paidAtLabel: string;
+    methodLabel: string | null;
+    playerName: string;
+    playerUsername: string;
+    chargeId: string;
+    chargeType: "DAILY_FEE" | "MONTHLY_FEE";
+    chargeAmountCents: number;
+    chargeStatus: string;
+    cycleLabel: string | null;
+  }>;
+  cancellableMonthlyCharges: Array<{
+    id: string;
+    amountCents: number;
+    paidCents: number;
+    remainingCents: number;
+    playerName: string;
+    playerUsername: string;
+    cycleLabel: string | null;
+    blockedByConfirmedPayments: boolean;
+    confirmedPaymentCount: number;
+  }>;
+  deletableReceipts: Array<{
+    id: string;
+    playerName: string;
+    playerUsername: string;
+    chargeType: "DAILY_FEE" | "MONTHLY_FEE";
+    chargeStatus: string;
+    paymentStatus: "CONFIRMED" | "REVERSED" | null;
+    claimedAmountCents: number | null;
+    hasFile: boolean;
+    periodLabel: string;
+    createdAtLabel: string;
+    eligibilityReason: "charge_cancelled" | "payment_reversed";
+  }>;
+  pendingStorageDeletes: Array<{
+    id: string;
+    playerName: string;
+    playerUsername: string;
+    markedAtLabel: string;
+    adminReason: string;
+    hasFile: boolean;
+  }>;
+};
+
+function paymentMethodLabel(method: string | null | undefined): string | null {
+  if (!method) return null;
+  const map: Record<string, string> = {
+    PIX: "PIX",
+    CASH: "Dinheiro",
+    BANK_TRANSFER: "Transferência",
+    OTHER: "Outro",
+  };
+  return map[method] ?? method;
+}
+
+/**
+ * Painel Admin de correções: estorno, cancelamento de mensalidade e exclusão de comprovante.
+ * Sem expor storageKey ao cliente.
+ */
+export async function getAdminFinanceCorrections(
+  groupId: string,
+  timeZone: string,
+): Promise<AdminFinanceCorrections> {
+  const { isReceiptEligibleForDeletion, parseReceiptStorageDeletePendingReason } = await import(
+    "@/domain/finance/receiptDeletion"
+  );
+  const { isDeclarationWithoutReceipt } = await import("@/domain/finance/receiptUpload");
+
+  const [payments, monthlyCharges, receipts, pendingReceipts] = await Promise.all([
+    db.payment.findMany({
+      where: {
+        status: "CONFIRMED",
+        charge: { groupId },
+      },
+      orderBy: { confirmedAt: "desc" },
+      take: 40,
+      select: {
+        id: true,
+        amountCents: true,
+        paidAt: true,
+        method: true,
+        chargeId: true,
+        member: { include: { user: { select: { name: true, username: true } } } },
+        charge: {
+          select: {
+            type: true,
+            amountCents: true,
+            status: true,
+            billingCycle: { select: { referenceMonth: true } },
+          },
+        },
+      },
+    }),
+    db.charge.findMany({
+      where: {
+        groupId,
+        type: "MONTHLY_FEE",
+        status: { in: ["PENDING", "PAID"] },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 40,
+      select: {
+        id: true,
+        amountCents: true,
+        status: true,
+        member: { include: { user: { select: { name: true, username: true } } } },
+        billingCycle: { select: { referenceMonth: true } },
+        payments: {
+          where: { status: { in: ["CONFIRMED", "REVERSED"] } },
+          select: { status: true, amountCents: true },
+        },
+      },
+    }),
+    db.paymentReceipt.findMany({
+      where: {
+        groupId,
+        status: { in: ["APPROVED", "PENDING_REVIEW", "REJECTED"] },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 60,
+      select: {
+        id: true,
+        mimeType: true,
+        storageKey: true,
+        claimedAmountCents: true,
+        createdAt: true,
+        member: { include: { user: { select: { name: true, username: true } } } },
+        charge: {
+          select: {
+            type: true,
+            status: true,
+            billingCycle: { select: { referenceMonth: true } },
+            gameSession: { select: { startsAt: true } },
+          },
+        },
+        payment: { select: { status: true } },
+      },
+    }),
+    db.paymentReceipt.findMany({
+      where: {
+        groupId,
+        status: "SUPERSEDED",
+        rejectionReason: { startsWith: "STORAGE_DELETE_PENDING|" },
+      },
+      orderBy: { reviewedAt: "desc" },
+      take: 50,
+      select: {
+        id: true,
+        mimeType: true,
+        storageKey: true,
+        rejectionReason: true,
+        reviewedAt: true,
+        member: { include: { user: { select: { name: true, username: true } } } },
+      },
+    }),
+  ]);
+
+  const confirmedPayments = payments.map((p) => ({
+    id: p.id,
+    amountCents: p.amountCents,
+    paidAtLabel: p.paidAt.toLocaleString("pt-BR", {
+      timeZone,
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+    methodLabel: paymentMethodLabel(p.method),
+    playerName: p.member.user.name,
+    playerUsername: p.member.user.username,
+    chargeId: p.chargeId,
+    chargeType: p.charge.type,
+    chargeAmountCents: p.charge.amountCents,
+    chargeStatus: p.charge.status,
+    cycleLabel: p.charge.billingCycle
+      ? refLabel(p.charge.billingCycle.referenceMonth)
+      : null,
+  }));
+
+  const cancellableMonthlyCharges = monthlyCharges.map((c) => {
+    const confirmed = c.payments.filter((p) => p.status === "CONFIRMED");
+    const paidCents = confirmed.reduce((s, p) => s + p.amountCents, 0);
+    return {
+      id: c.id,
+      amountCents: c.amountCents,
+      paidCents,
+      remainingCents: Math.max(c.amountCents - paidCents, 0),
+      playerName: c.member.user.name,
+      playerUsername: c.member.user.username,
+      cycleLabel: c.billingCycle ? refLabel(c.billingCycle.referenceMonth) : null,
+      blockedByConfirmedPayments: confirmed.length > 0 || c.status === "PAID",
+      confirmedPaymentCount: confirmed.length,
+    };
+  });
+
+  const deletableReceipts = receipts
+    .map((r) => {
+      const chargeStatus = r.charge.status;
+      if (
+        chargeStatus !== "PENDING" &&
+        chargeStatus !== "PAID" &&
+        chargeStatus !== "CANCELLED"
+      ) {
+        return null;
+      }
+      const paymentStatus =
+        r.payment?.status === "CONFIRMED" || r.payment?.status === "REVERSED"
+          ? r.payment.status
+          : null;
+      const eligible = isReceiptEligibleForDeletion({
+        chargeStatus,
+        paymentStatus,
+      });
+      if (!eligible) return null;
+      const periodLabel = r.charge.billingCycle
+        ? refLabel(r.charge.billingCycle.referenceMonth)
+        : r.charge.gameSession
+          ? r.charge.gameSession.startsAt.toLocaleDateString("pt-BR", { timeZone })
+          : "—";
+      return {
+        id: r.id,
+        playerName: r.member.user.name,
+        playerUsername: r.member.user.username,
+        chargeType: r.charge.type,
+        chargeStatus: r.charge.status,
+        paymentStatus,
+        claimedAmountCents: r.claimedAmountCents,
+        hasFile: !isDeclarationWithoutReceipt(r),
+        periodLabel,
+        createdAtLabel: r.createdAt.toLocaleString("pt-BR", {
+          timeZone,
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        eligibilityReason:
+          r.charge.status === "CANCELLED"
+            ? ("charge_cancelled" as const)
+            : ("payment_reversed" as const),
+      };
+    })
+    .filter((r): r is NonNullable<typeof r> => r != null)
+    .slice(0, 30);
+
+  const pendingStorageDeletes = pendingReceipts
+    .map((r) => {
+      const pending = parseReceiptStorageDeletePendingReason(r.rejectionReason);
+      if (!pending) return null;
+      return {
+        id: r.id,
+        playerName: r.member.user.name,
+        playerUsername: r.member.user.username,
+        markedAtLabel: (r.reviewedAt ?? new Date(pending.markedAtIso)).toLocaleString("pt-BR", {
+          timeZone,
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        adminReason: pending.adminReason,
+        hasFile: !isDeclarationWithoutReceipt(r),
+      };
+    })
+    .filter((r): r is NonNullable<typeof r> => r != null);
+
+  return {
+    confirmedPayments,
+    cancellableMonthlyCharges,
+    deletableReceipts,
+    pendingStorageDeletes,
+  };
+}
+
 export async function getConfigFinanceBundle(groupId: string) {
   const [settings, group, openCycles, financeAudits, members] = await Promise.all([
     db.groupSettings.findUnique({ where: { groupId } }),

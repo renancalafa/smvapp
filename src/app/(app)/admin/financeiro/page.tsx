@@ -18,7 +18,10 @@ import {
 } from "@/lib/ui/dark-surfaces";
 import { shellBackLink } from "@/lib/ui/shell-text";
 import { requireAdmin } from "@/server/auth/dal";
-import { getAdminFinanceDashboard } from "@/server/modules/finance/queries";
+import {
+  getAdminFinanceCorrections,
+  getAdminFinanceDashboard,
+} from "@/server/modules/finance/queries";
 import { getAdminReceiptQueue } from "@/server/modules/finance/player-queries";
 import { db } from "@/server/db";
 import {
@@ -26,6 +29,7 @@ import {
   FinancialMovementsPanel,
   FreezeCycleCard,
 } from "./finance-forms";
+import { FinanceCorrectionsPanel } from "./finance-corrections";
 import { InitializeFinanceCard } from "./initialize-finance-card";
 import { ReceiptReviewQueue } from "./receipt-review";
 import { FinanceLocksToggle } from "./locks-toggle";
@@ -63,9 +67,10 @@ function cashCategoryLabel(category: string): string {
 
 export default async function AdminFinanceiroPage() {
   const viewer = await requireAdmin();
-  const [data, receiptQueue, settings] = await Promise.all([
+  const [data, receiptQueue, corrections, settings] = await Promise.all([
     getAdminFinanceDashboard(viewer.group.id, viewer.group.timezone),
     getAdminReceiptQueue(viewer.group.id),
+    getAdminFinanceCorrections(viewer.group.id, viewer.group.timezone),
     db.groupSettings.findUnique({
       where: { groupId: viewer.group.id },
       select: { financeAccessLocksEnabled: true },
@@ -221,6 +226,8 @@ export default async function AdminFinanceiroPage() {
           }))}
         />
       ) : null}
+
+      {operational || orphan ? <FinanceCorrectionsPanel data={corrections} /> : null}
 
       {operational || orphan ? (
         <section className="flex flex-col gap-2">

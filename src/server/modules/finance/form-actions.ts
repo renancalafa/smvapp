@@ -20,6 +20,8 @@ import {
 } from "./cash";
 import { approveBillingCredit } from "./credits";
 import { setMemberFeeExempt, updateFinanceSettings } from "./settings";
+import { cancelMonthlyFeeCharge } from "./cancel-monthly-charge";
+import { deletePaymentReceipt, retryPendingReceiptStorageDeletes } from "./receipts";
 
 export type FinanceFormState =
   | { status: "error"; error: string }
@@ -216,6 +218,80 @@ export async function reversePaymentForm(
     });
     refresh();
     return { status: "saved", message: "Pagamento estornado." };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function cancelMonthlyFeeChargeForm(
+  _prev: FinanceFormState,
+  formData: FormData,
+): Promise<FinanceFormState> {
+  try {
+    const viewer = await requireAdminAction();
+    await cancelMonthlyFeeCharge(viewer, {
+      chargeId: formText(formData, "chargeId"),
+      reason: formText(formData, "reason"),
+      operationId: opId(formData),
+    });
+    refresh();
+    return { status: "saved", message: "Cobrança de mensalidade cancelada." };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function deletePaymentReceiptForm(
+  _prev: FinanceFormState,
+  formData: FormData,
+): Promise<FinanceFormState> {
+  try {
+    const viewer = await requireAdminAction();
+    const result = await deletePaymentReceipt(viewer, {
+      receiptId: formText(formData, "receiptId"),
+      reason: formText(formData, "reason"),
+      operationId: opId(formData),
+    });
+    refresh();
+    if (result.alreadyDeleted) {
+      return { status: "saved", message: "Comprovante já estava excluído." };
+    }
+    if (result.pendingStorageCleanup) {
+      return {
+        status: "saved",
+        message:
+          "Comprovante marcado para exclusão; limpeza no storage pendente — use «Retentar limpeza».",
+      };
+    }
+    return { status: "saved", message: "Comprovante excluído." };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function retryPendingReceiptStorageDeletesForm(
+  _prev: FinanceFormState,
+  formData: FormData,
+): Promise<FinanceFormState> {
+  try {
+    // FormData reserved for future filters; confirm dialog supplies submit only.
+    void formData;
+    const viewer = await requireAdminAction();
+    const result = await retryPendingReceiptStorageDeletes(viewer);
+    refresh();
+    if (result.attempted === 0) {
+      return { status: "saved", message: "Nenhuma limpeza de storage pendente." };
+    }
+    if (result.stillPending > 0) {
+      return {
+        status: "saved",
+        message: `Limpeza: ${result.deleted} concluída(s), ${result.stillPending} ainda pendente(s) de ${result.attempted} tentativa(s).`,
+      };
+    }
+    return {
+      status: "saved",
+      message: `Limpeza concluída: ${result.deleted} de ${result.attempted} comprovante(s).`,
+    };
   } catch (error) {
     return fail(error);
   }

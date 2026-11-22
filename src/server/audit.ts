@@ -93,6 +93,11 @@ export type AuditAction =
   | "CHARGE_REACTIVATED"
   | "PAYMENT_CONFIRMED"
   | "PAYMENT_REVERSED"
+  | "PAYMENT_RECEIPT_UPLOADED"
+  | "PAYMENT_RECEIPT_APPROVED"
+  | "PAYMENT_RECEIPT_REJECTED"
+  | "PAYMENT_RECEIPT_DELETE_MARKED"
+  | "PAYMENT_RECEIPT_DELETED"
   | "FIELD_COST_RECORDED"
   | "CASH_TRANSACTION_REVERSED"
   | "MEMBER_FEE_EXEMPT_CHANGED"
@@ -118,6 +123,7 @@ export type AuditEntityType =
   | "BillingCycle"
   | "Charge"
   | "Payment"
+  | "PaymentReceipt"
   | "CashTransaction"
   | "BillingCreditAllocation";
 

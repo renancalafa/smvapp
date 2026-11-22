@@ -1,6 +1,12 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  buildReceiptStorageDeletePendingReason,
+  isReceiptEligibleForDeletion,
+  parseReceiptStorageDeletePendingReason,
+  RECEIPT_STORAGE_DELETE_PENDING_PREFIX,
+} from "@/domain/finance/receiptDeletion";
+import {
   DECLARATION_STORAGE_PREFIX,
   DECLARATION_WITHOUT_RECEIPT_FILENAME,
   DECLARATION_WITHOUT_RECEIPT_MIME,
@@ -16,8 +22,8 @@ import {
   hashRequest,
 } from "@/server/modules/matches/idempotency";
 import { confirmPayment } from "./payments";
-import { storeReceiptObject, validateReceiptUpload } from "./receipt-storage";
-import { withFinanceTransaction } from "./lock";
+import { deleteReceiptObject, storeReceiptObject, validateReceiptUpload } from "./receipt-storage";
+import { lockGroup, withFinanceTransaction } from "./lock";
 
 function requireReason(raw: string | null | undefined, label: string): string {
   const reason = (raw ?? "").trim();
@@ -509,4 +515,300 @@ export async function rejectPaymentReceipt(
     });
     return result;
   });
+}
+
+export type DeletePaymentReceiptResult = {
+  receiptId: string;
+  storageKey: string | null;
+  alreadyDeleted: boolean;
+  storageDeleted: boolean;
+  pendingStorageCleanup: boolean;
+};
+
+/**
+ * Remove comprovante de teste após estorno/cancelamento.
+ * Fluxo recuperável (DB ≠ storage):
+ * 1) marca SUPERSEDED + STORAGE_DELETE_PENDING (linha ainda referencia a chave);
+ * 2) apaga objeto no storage (idempotente se ausente);
+ * 3) apaga a linha do DB.
+ * Se (2) falhar, a linha permanece marcada para retentativa.
+ */
+export async function deletePaymentReceipt(
+  viewer: Viewer,
+  input: { receiptId: string; reason: string; operationId: string },
+): Promise<DeletePaymentReceiptResult> {
+  if (viewer.member.role !== "ADMIN") {
+    throw new UserFacingError("Acesso restrito a administradores.");
+  }
+  const reason = requireReason(input.reason, "Motivo da exclusão");
+  const requestHash = hashRequest({ receiptId: input.receiptId, reason });
+
+  type MarkPhase =
+    | { kind: "finished"; result: DeletePaymentReceiptResult }
+    | {
+        kind: "resume";
+        receiptId: string;
+        storageKey: string;
+        needsStorage: boolean;
+        operationId: string;
+        requestHash: string;
+      };
+
+  const marked = await withFinanceTransaction(async (tx): Promise<MarkPhase> => {
+    const began = await beginIdempotentOperation(tx, {
+      operationId: input.operationId,
+      groupId: viewer.group.id,
+      actorUserId: viewer.user.id,
+      commandType: "PAYMENT_RECEIPT_DELETE",
+      requestHash,
+      targetType: "PaymentReceipt",
+      targetId: input.receiptId,
+    });
+    if (began.kind === "replay") {
+      return { kind: "finished", result: began.result as DeletePaymentReceiptResult };
+    }
+
+    await lockGroup(tx, viewer.group.id);
+    await tx.$queryRaw`
+      SELECT "id" FROM "PaymentReceipt" WHERE "id" = ${input.receiptId}::uuid FOR UPDATE`;
+
+    const row = await tx.paymentReceipt.findFirst({
+      where: { id: input.receiptId, groupId: viewer.group.id },
+      include: {
+        charge: { select: { id: true, status: true } },
+        payment: { select: { id: true, status: true } },
+      },
+    });
+    if (!row) {
+      const result: DeletePaymentReceiptResult = {
+        receiptId: input.receiptId,
+        storageKey: null,
+        alreadyDeleted: true,
+        storageDeleted: true,
+        pendingStorageCleanup: false,
+      };
+      await completeIdempotentOperation(tx, {
+        operationId: input.operationId,
+        groupId: viewer.group.id,
+        actorUserId: viewer.user.id,
+        commandType: "PAYMENT_RECEIPT_DELETE",
+        requestHash,
+        targetType: "PaymentReceipt",
+        targetId: input.receiptId,
+        result,
+      });
+      return { kind: "finished", result };
+    }
+
+    const pending = parseReceiptStorageDeletePendingReason(row.rejectionReason);
+    if (row.status === "SUPERSEDED" && pending) {
+      return {
+        kind: "resume",
+        receiptId: row.id,
+        storageKey: pending.storageKey,
+        needsStorage: !isDeclarationWithoutReceipt(row),
+        operationId: input.operationId,
+        requestHash,
+      };
+    }
+
+    const paymentStatus =
+      row.payment?.status === "CONFIRMED" || row.payment?.status === "REVERSED"
+        ? row.payment.status
+        : null;
+    if (
+      !isReceiptEligibleForDeletion({
+        chargeStatus: row.charge.status,
+        paymentStatus,
+      })
+    ) {
+      throw new UserFacingError(
+        "Só é possível apagar comprovante se o pagamento estiver estornado ou a cobrança cancelada.",
+      );
+    }
+
+    const markedAtIso = new Date().toISOString();
+    const rejectionReason = buildReceiptStorageDeletePendingReason({
+      adminReason: reason,
+      storageKey: row.storageKey,
+      markedAtIso,
+    });
+
+    await tx.paymentReceipt.update({
+      where: { id: row.id },
+      data: {
+        status: "SUPERSEDED",
+        rejectionReason,
+        reviewedAt: new Date(),
+        reviewedByUserId: viewer.user.id,
+      },
+    });
+
+    await writeAuditLog(tx, {
+      groupId: viewer.group.id,
+      actorUserId: viewer.user.id,
+      action: "PAYMENT_RECEIPT_DELETE_MARKED",
+      entityType: "PaymentReceipt",
+      entityId: row.id,
+      reason,
+      before: {
+        status: row.status,
+        storageKey: row.storageKey,
+        chargeId: row.chargeId,
+        paymentId: row.paymentId,
+        paymentStatus,
+        chargeStatus: row.charge.status,
+      },
+      after: {
+        status: "SUPERSEDED",
+        pendingStorageDelete: true,
+        storageKey: row.storageKey,
+      },
+      operationId: input.operationId,
+    });
+
+    return {
+      kind: "resume",
+      receiptId: row.id,
+      storageKey: row.storageKey,
+      needsStorage: !isDeclarationWithoutReceipt(row),
+      operationId: input.operationId,
+      requestHash,
+    };
+  });
+
+  if (marked.kind === "finished") return marked.result;
+
+  let storageDeleted = !marked.needsStorage;
+  let pendingStorageCleanup = false;
+  if (marked.needsStorage && marked.storageKey) {
+    try {
+      await deleteReceiptObject(marked.storageKey);
+      storageDeleted = true;
+    } catch (error) {
+      pendingStorageCleanup = true;
+      if (error instanceof UserFacingError) {
+        // Linha permanece SUPERSEDED/PENDING — retentável.
+        return {
+          receiptId: marked.receiptId,
+          storageKey: marked.storageKey,
+          alreadyDeleted: false,
+          storageDeleted: false,
+          pendingStorageCleanup: true,
+        };
+      }
+      throw error;
+    }
+  }
+
+  return withFinanceTransaction(async (tx) => {
+    await lockGroup(tx, viewer.group.id);
+    await tx.$queryRaw`
+      SELECT "id" FROM "PaymentReceipt" WHERE "id" = ${marked.receiptId}::uuid FOR UPDATE`;
+    const row = await tx.paymentReceipt.findFirst({
+      where: { id: marked.receiptId, groupId: viewer.group.id },
+    });
+    if (!row) {
+      const result: DeletePaymentReceiptResult = {
+        receiptId: marked.receiptId,
+        storageKey: marked.storageKey,
+        alreadyDeleted: true,
+        storageDeleted: true,
+        pendingStorageCleanup: false,
+      };
+      await completeIdempotentOperation(tx, {
+        operationId: marked.operationId,
+        groupId: viewer.group.id,
+        actorUserId: viewer.user.id,
+        commandType: "PAYMENT_RECEIPT_DELETE",
+        requestHash: marked.requestHash,
+        targetType: "PaymentReceipt",
+        targetId: marked.receiptId,
+        result,
+      });
+      return result;
+    }
+
+    const pending = parseReceiptStorageDeletePendingReason(row.rejectionReason);
+    if (row.status !== "SUPERSEDED" || !pending) {
+      throw new UserFacingError("Estado do comprovante inválido para exclusão final.");
+    }
+    if (pending.storageKey !== marked.storageKey) {
+      throw new UserFacingError("Chave de storage do comprovante não confere.");
+    }
+
+    await tx.paymentReceipt.delete({ where: { id: row.id } });
+    await writeAuditLog(tx, {
+      groupId: viewer.group.id,
+      actorUserId: viewer.user.id,
+      action: "PAYMENT_RECEIPT_DELETED",
+      entityType: "PaymentReceipt",
+      entityId: row.id,
+      reason,
+      before: {
+        status: "SUPERSEDED",
+        storageKey: row.storageKey,
+        chargeId: row.chargeId,
+        paymentId: row.paymentId,
+      },
+      after: { deleted: true, storageDeleted },
+      operationId: marked.operationId,
+    });
+
+    const result: DeletePaymentReceiptResult = {
+      receiptId: row.id,
+      storageKey: row.storageKey,
+      alreadyDeleted: false,
+      storageDeleted,
+      pendingStorageCleanup,
+    };
+    await completeIdempotentOperation(tx, {
+      operationId: marked.operationId,
+      groupId: viewer.group.id,
+      actorUserId: viewer.user.id,
+      commandType: "PAYMENT_RECEIPT_DELETE",
+      requestHash: marked.requestHash,
+      targetType: "PaymentReceipt",
+      targetId: marked.receiptId,
+      result,
+    });
+    return result;
+  });
+}
+
+/** Retenta limpeza de comprovantes marcados STORAGE_DELETE_PENDING (falha parcial DB/storage). */
+export async function retryPendingReceiptStorageDeletes(
+  viewer: Viewer,
+): Promise<{ attempted: number; deleted: number; stillPending: number }> {
+  if (viewer.member.role !== "ADMIN") {
+    throw new UserFacingError("Acesso restrito a administradores.");
+  }
+
+  const pendingRows = await withFinanceTransaction(async (tx) =>
+    tx.paymentReceipt.findMany({
+      where: {
+        groupId: viewer.group.id,
+        status: "SUPERSEDED",
+        rejectionReason: { startsWith: RECEIPT_STORAGE_DELETE_PENDING_PREFIX },
+      },
+      select: { id: true },
+      take: 50,
+    }),
+  );
+
+  let deleted = 0;
+  let stillPending = 0;
+  for (const row of pendingRows) {
+    const result = await deletePaymentReceipt(viewer, {
+      receiptId: row.id,
+      reason: "Retentativa de limpeza de storage",
+      operationId: randomUUID(),
+    });
+    if (result.alreadyDeleted || (result.storageDeleted && !result.pendingStorageCleanup)) {
+      deleted += 1;
+    } else if (result.pendingStorageCleanup) {
+      stillPending += 1;
+    }
+  }
+  return { attempted: pendingRows.length, deleted, stillPending };
 }
