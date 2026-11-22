@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { TeamBadge } from "@/components/team-badge";
 import { activeMatchPlayers } from "@/domain/match/lineup";
-import { jerseyForPosition } from "@/domain/team/colors";
+import { BIRTHDAY_TEAM_COLOR_HEX, jerseyForPosition } from "@/domain/team/colors";
 import type { MatchView } from "@/server/modules/matches/view";
 
 type Side = "A" | "B";
@@ -12,6 +12,7 @@ export type ScoreboardTeam = {
   id: string;
   name: string;
   color?: string | null;
+  kind?: "REGULAR" | "BIRTHDAY" | "ROTATION_POOL" | null;
   position?: number | null;
 };
 export type ScoreboardPlayer = {
@@ -27,7 +28,10 @@ function playerLabel(player: ScoreboardPlayer): string {
 }
 
 function teamAccent(team: ScoreboardTeam): { hex: string; ring: string } {
-  const jersey = jerseyForPosition(team.position ?? null);
+  if (team.kind === "BIRTHDAY") {
+    return { hex: BIRTHDAY_TEAM_COLOR_HEX, ring: "rgba(201,162,39,0.65)" };
+  }
+  const jersey = jerseyForPosition(team.kind === "REGULAR" ? team.position ?? null : null);
   if (jersey) return { hex: jersey.hex, ring: jersey.ring };
   return { hex: team.color ?? "#C9A227", ring: "rgba(201,162,39,0.45)" };
 }
@@ -168,12 +172,14 @@ export function MatchScoreboardFromView({
         id: match.teamA.id,
         name: match.teamA.name,
         color: match.teamA.color,
+        kind: match.teamA.kind,
         position: match.teamA.position,
       }}
       teamB={{
         id: match.teamB.id,
         name: match.teamB.name,
         color: match.teamB.color,
+        kind: match.teamB.kind,
         position: match.teamB.position,
       }}
       scoreA={match.scoreA}
@@ -210,11 +216,16 @@ function TeamIdentityCard({
       <TeamBadge
         name={team.name}
         color={team.color ?? null}
-        position={team.position ?? null}
+        kind={team.kind}
+        position={team.kind === "REGULAR" ? team.position ?? null : null}
         size="md"
         showLabel={false}
       />
-      <span className="min-w-0 truncate text-sm font-semibold uppercase tracking-wide text-white sm:text-base">
+      <span
+        className={`min-w-0 truncate text-sm font-semibold uppercase tracking-wide sm:text-base ${
+          team.kind === "BIRTHDAY" ? "text-smv-gold-bright" : "text-white"
+        }`}
+      >
         {team.name}
       </span>
     </>

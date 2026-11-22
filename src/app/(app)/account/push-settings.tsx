@@ -9,7 +9,7 @@ import {
   darkBtnSecondary,
   darkCardPad,
   darkMuted,
-  darkTitleMd,
+  darkSectionLabel,
 } from "@/lib/ui/dark-surfaces";
 import { APP_NAME } from "@/lib/pwa/config";
 import { isIos, isStandalone, subscribeToDisplayMode } from "@/lib/pwa/platform";
@@ -180,27 +180,40 @@ export function PushSettings({
   const subscribed = endpoint !== null;
 
   return (
-    <div className={`flex flex-col gap-3 text-sm ${darkCardPad}`}>
-      <h2 className={darkTitleMd}>Notificações</h2>
+    <section className={`flex flex-col gap-4 text-sm ${darkCardPad} sm:p-5`}>
+      <div className="border-b border-white/10 pb-3">
+        <h2 className={darkSectionLabel}>Notificações</h2>
+        <p className={`mt-2 ${darkMuted}`}>
+          Controle se este aparelho recebe avisos do {APP_NAME}.
+        </p>
+      </div>
 
       {notice ? (
         <p className={darkMuted}>{notice}</p>
       ) : (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
-          <dt className={darkMuted}>Permissão</dt>
-          <dd className="text-white">{permission ? PERMISSION_LABEL[permission] : "Verificando…"}</dd>
-          <dt className={darkMuted}>Este aparelho</dt>
-          <dd className="text-white">
-            {permission === null
-              ? "Verificando…"
-              : subscribed
-                ? "Recebendo notificações"
-                : stale
-                  ? "Precisa ser reativado"
-                  : "Desativado"}
-          </dd>
-          <dt className={darkMuted}>Aparelhos ativos</dt>
-          <dd className="text-white">{deviceCount}</dd>
+        <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="rounded-xl bg-black/25 px-3 py-2.5 ring-1 ring-white/10">
+            <dt className={darkMuted}>Permissão</dt>
+            <dd className="mt-0.5 font-medium text-white">
+              {permission ? PERMISSION_LABEL[permission] : "Verificando…"}
+            </dd>
+          </div>
+          <div className="rounded-xl bg-black/25 px-3 py-2.5 ring-1 ring-white/10">
+            <dt className={darkMuted}>Este aparelho</dt>
+            <dd className="mt-0.5 font-medium text-white">
+              {permission === null
+                ? "Verificando…"
+                : subscribed
+                  ? "Recebendo notificações"
+                  : stale
+                    ? "Precisa ser reativado"
+                    : "Desativado"}
+            </dd>
+          </div>
+          <div className="rounded-xl bg-black/25 px-3 py-2.5 ring-1 ring-white/10">
+            <dt className={darkMuted}>Aparelhos ativos</dt>
+            <dd className="mt-0.5 font-medium text-white">{deviceCount}</dd>
+          </div>
         </dl>
       )}
 
@@ -210,14 +223,14 @@ export function PushSettings({
         </button>
       )}
       {ready && subscribed && (
-        <>
+        <div className="grid gap-2 sm:grid-cols-2">
           <button type="button" onClick={sendTest} disabled={busy} className={darkBtnSecondary}>
             {busy ? "Aguarde…" : "Enviar notificação de teste"}
           </button>
           <button type="button" onClick={disable} disabled={busy} className={darkBtnDanger}>
             Desativar notificações
           </button>
-        </>
+        </div>
       )}
       {ready && permission === "denied" && !message && <p className={darkMuted}>{DENIED_HELP}</p>}
       {ready && stale && permission !== "denied" && !message && <p className={darkMuted}>{STALE_HELP}</p>}
@@ -230,6 +243,6 @@ export function PushSettings({
           {message.text}
         </p>
       )}
-    </div>
+    </section>
   );
 }

@@ -37,14 +37,24 @@ function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
-async function loadRegularTeams(tx: Tx, sessionId: string): Promise<QueueTeam[]> {
+/** Times elegíveis a jogar (REGULAR + BIRTHDAY). Posição da Panela legado cai no DrawTeam. */
+async function loadPlayableTeams(tx: Tx, sessionId: string): Promise<QueueTeam[]> {
   const teams = await tx.sessionTeam.findMany({
-    where: { gameSessionId: sessionId, kind: "REGULAR" },
-    select: { id: true, initialQueuePosition: true },
+    where: { gameSessionId: sessionId, kind: { in: ["REGULAR", "BIRTHDAY"] } },
+    select: {
+      id: true,
+      kind: true,
+      initialQueuePosition: true,
+      sourceDrawTeam: { select: { position: true } },
+    },
   });
-  return teams
-    .filter((team): team is { id: string; initialQueuePosition: number } => team.initialQueuePosition !== null)
-    .map((team) => ({ id: team.id, initialQueuePosition: team.initialQueuePosition }));
+  return teams.flatMap((team) => {
+    const initialQueuePosition =
+      team.initialQueuePosition ??
+      (team.kind === "BIRTHDAY" ? team.sourceDrawTeam?.position ?? null : null);
+    if (initialQueuePosition === null) return [];
+    return [{ id: team.id, initialQueuePosition }];
+  });
 }
 
 async function assertDecidedDraw(tx: Tx, sessionId: string): Promise<void> {
@@ -365,15 +375,15 @@ async function withMatchCommand<T extends Prisma.InputJsonValue>(
   }
 }
 
-async function assertRegularPair(tx: Tx, sessionId: string, teamAId: string, teamBId: string) {
+async function assertPlayablePair(tx: Tx, sessionId: string, teamAId: string, teamBId: string) {
   if (teamAId === teamBId) throw new UserFacingError("Escolha dois times diferentes.");
-  const teams = await loadRegularTeams(tx, sessionId);
+  const teams = await loadPlayableTeams(tx, sessionId);
   if (teams.length !== 3 && teams.length !== 4) {
-    throw new UserFacingError(`O Rei da Mesa exige 3 ou 4 times regulares (há ${teams.length}).`);
+    throw new UserFacingError(`O Rei da Mesa exige 3 ou 4 times jogáveis (há ${teams.length}).`);
   }
   const ids = new Set(teams.map((team) => team.id));
   if (!ids.has(teamAId) || !ids.has(teamBId)) {
-    throw new UserFacingError("Só times regulares do sorteio oficial podem ser escolhidos.");
+    throw new UserFacingError("Só times do sorteio oficial (incluindo a Panela) podem ser escolhidos.");
   }
 }
 
@@ -413,7 +423,7 @@ export async function confirmMatchTeams(
       if (idem.kind === "replay") return idem.result as MatchView;
 
       await assertDecidedDraw(tx, session.id);
-      await assertRegularPair(tx, session.id, input.teamAId, input.teamBId);
+      await assertPlayablePair(tx, session.id, input.teamAId, input.teamBId);
 
       const finished = await loadFinishedScores(tx, session.id);
       const nextSequence = finished.length + 1;
@@ -663,7 +673,7 @@ export async function kickoffMatchWithTeams(
       if (idem.kind === "replay") return idem.result as MatchView;
 
       await assertDecidedDraw(tx, session.id);
-      await assertRegularPair(tx, session.id, input.teamAId, input.teamBId);
+      await assertPlayablePair(tx, session.id, input.teamAId, input.teamBId);
 
       const finished = await loadFinishedScores(tx, session.id);
       const nextSequence = finished.length + 1;
@@ -998,7 +1008,7 @@ export async function finishMatch(
         throw new UserFacingError("Ligue o cronômetro antes de finalizar a partida.");
       }
 
-      const teams = await loadRegularTeams(tx, sessionId);
+      const teams = await loadPlayableTeams(tx, sessionId);
       const teamCount = teams.length as 3 | 4;
       const { scoreA, scoreB } = scoreFromEvents(match.events, match.teamAId, match.teamBId);
       if (scoreA !== input.expectedScoreA || scoreB !== input.expectedScoreB) {

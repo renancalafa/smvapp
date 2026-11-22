@@ -12,7 +12,34 @@ import {
 } from "@/lib/ui/dark-surfaces";
 import { adminConfirmOnBehalfAction } from "@/server/modules/sessions/actions";
 
-type Option = { value: string; label: string };
+type Candidate = {
+  value: string;
+  label: string;
+  modality: "MONTHLY" | "DAILY";
+};
+
+function sortByLabel(a: Candidate, b: Candidate) {
+  return a.label.localeCompare(b.label, "pt-BR", { sensitivity: "base" });
+}
+
+function modalityGroups(candidates: Candidate[]) {
+  const monthly = candidates.filter((c) => c.modality === "MONTHLY").sort(sortByLabel);
+  const daily = candidates.filter((c) => c.modality === "DAILY").sort(sortByLabel);
+  const groups: { label: string; options: { value: string; label: string }[] }[] = [];
+  if (monthly.length > 0) {
+    groups.push({
+      label: "Mensalistas",
+      options: monthly.map(({ value, label }) => ({ value, label })),
+    });
+  }
+  if (daily.length > 0) {
+    groups.push({
+      label: "Diaristas",
+      options: daily.map(({ value, label }) => ({ value, label })),
+    });
+  }
+  return groups;
+}
 
 /** Confirmação normal em nome do jogador (mesmas regras de alocação do self-CONFIRM). */
 export function ConfirmOnBehalfForm({
@@ -21,10 +48,11 @@ export function ConfirmOnBehalfForm({
   note,
 }: {
   sessionId: string;
-  candidates: Option[];
+  candidates: Candidate[];
   note?: string;
 }) {
   const [state, formAction, pending] = useActionState(adminConfirmOnBehalfAction, undefined);
+  const groups = modalityGroups(candidates);
 
   return (
     <form action={formAction} className={`flex flex-col gap-3 ${darkCardPad}`}>
@@ -41,7 +69,13 @@ export function ConfirmOnBehalfForm({
         name="memberId"
         required
         defaultValue=""
-        options={[{ value: "", label: candidates.length ? "Escolha…" : "Ninguém pendente" }, ...candidates]}
+        options={[
+          {
+            value: "",
+            label: candidates.length ? "Escolha…" : "Ninguém pendente",
+          },
+        ]}
+        groups={groups}
       />
       <TextField
         label="Motivo"

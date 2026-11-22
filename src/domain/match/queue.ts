@@ -3,6 +3,14 @@
 // initialQueuePosition NÃO força o primeiro confronto; só ordena a fila de espera
 // quando não há histórico. O histórico real (quem jogou e o placar) determina a
 // sugestão seguinte; o ADMIN pode ignorar a sugestão.
+//
+// Times jogáveis = REGULAR + BIRTHDAY (Panela). ROTATION_POOL nunca entra em campo.
+
+export type PlayableTeamKind = "REGULAR" | "BIRTHDAY";
+
+export function isPlayableTeamKind(kind: string | null | undefined): kind is PlayableTeamKind {
+  return kind === "REGULAR" || kind === "BIRTHDAY";
+}
 
 export type QueueTeam = { id: string; initialQueuePosition: number };
 
@@ -30,7 +38,7 @@ export function sortRegularTeams(teams: QueueTeam[]): QueueTeam[] {
 
 function assertTeamCount(count: number): asserts count is 3 | 4 {
   if (count !== 3 && count !== 4) {
-    throw new MatchQueueError(`O Rei da Mesa exige 3 ou 4 times regulares (há ${count}).`);
+    throw new MatchQueueError(`O Rei da Mesa exige 3 ou 4 times jogáveis (há ${count}).`);
   }
 }
 
@@ -53,7 +61,7 @@ export function waitingForMatchup(
   const onField = new Set([teamAId, teamBId]);
   const known = new Set(regularTeams.map((team) => team.id));
   if (!known.has(teamAId) || !known.has(teamBId)) {
-    throw new MatchQueueError("Só times regulares da sessão podem jogar.");
+    throw new MatchQueueError("Só times jogáveis da sessão podem jogar.");
   }
   const out = regularTeams.filter((team) => !onField.has(team.id));
   if (!previousWaiting) return sortRegularTeams(out);

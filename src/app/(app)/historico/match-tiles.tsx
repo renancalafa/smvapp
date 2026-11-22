@@ -2,7 +2,12 @@ import { TeamBadge } from "@/components/team-badge";
 import type { HistoricoMatchTile } from "@/domain/historico/archive";
 
 function teamPosition(
-  teams: { id: string; initialQueuePosition: number | null; color: string | null }[],
+  teams: {
+    id: string;
+    initialQueuePosition: number | null;
+    color: string | null;
+    kind?: "REGULAR" | "BIRTHDAY" | "ROTATION_POOL";
+  }[],
   teamId: string,
 ) {
   return teams.find((team) => team.id === teamId) ?? null;
@@ -14,7 +19,13 @@ export function MatchTiles({
   compact = false,
 }: {
   matches: HistoricoMatchTile[];
-  teams: { id: string; name: string; color: string | null; initialQueuePosition: number | null }[];
+  teams: {
+    id: string;
+    name: string;
+    color: string | null;
+    kind?: "REGULAR" | "BIRTHDAY" | "ROTATION_POOL";
+    initialQueuePosition: number | null;
+  }[];
   compact?: boolean;
 }) {
   if (matches.length === 0) {
@@ -50,7 +61,8 @@ export function MatchTiles({
                 <TeamBadge
                   name={match.teamAName}
                   color={teamA?.color ?? null}
-                  position={teamA?.initialQueuePosition}
+                  kind={teamA?.kind}
+                  position={teamA?.kind === "REGULAR" ? teamA.initialQueuePosition : null}
                   size="sm"
                 />
               </span>
@@ -63,7 +75,8 @@ export function MatchTiles({
                 <TeamBadge
                   name={match.teamBName}
                   color={teamB?.color ?? null}
-                  position={teamB?.initialQueuePosition}
+                  kind={teamB?.kind}
+                  position={teamB?.kind === "REGULAR" ? teamB.initialQueuePosition : null}
                   size="sm"
                   className="justify-end"
                 />

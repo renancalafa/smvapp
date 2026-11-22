@@ -22,6 +22,20 @@ export const metadata: Metadata = { title: "Jogadores" };
 
 type MemberRow = Awaited<ReturnType<typeof listGroupMembers>>[number];
 
+function displayName(member: MemberRow): string {
+  return member.nickname ? `${member.user.name} (${member.nickname})` : member.user.name;
+}
+
+function compareDisplayName(a: MemberRow, b: MemberRow): number {
+  const byName = a.user.name.localeCompare(b.user.name, "pt-BR", { sensitivity: "base" });
+  if (byName !== 0) return byName;
+  const nickA = a.nickname ?? "";
+  const nickB = b.nickname ?? "";
+  const byNick = nickA.localeCompare(nickB, "pt-BR", { sensitivity: "base" });
+  if (byNick !== 0) return byNick;
+  return displayName(a).localeCompare(displayName(b), "pt-BR", { sensitivity: "base" });
+}
+
 function PlayerRow({ member }: { member: MemberRow }) {
   return (
     <li>
@@ -93,9 +107,14 @@ export default async function PlayersPage() {
   const viewer = await requireAdmin();
   const members = await listGroupMembers(viewer.group.id);
   const activeCount = members.filter((member) => member.status === "ACTIVE").length;
-  // listGroupMembers já ordena por status e nome; o filtro preserva essa ordem.
-  const monthly = members.filter((member) => member.modality === "MONTHLY");
-  const daily = members.filter((member) => member.modality === "DAILY");
+  const monthly = members
+    .filter((member) => member.modality === "MONTHLY")
+    .slice()
+    .sort(compareDisplayName);
+  const daily = members
+    .filter((member) => member.modality === "DAILY")
+    .slice()
+    .sort(compareDisplayName);
 
   return (
     <section className="flex flex-col gap-5">

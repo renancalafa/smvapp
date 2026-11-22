@@ -1,3 +1,4 @@
+import { isPlayableTeamKind } from "@/domain/match/queue";
 import { darkCard, darkEmpty } from "@/lib/ui/dark-surfaces";
 import type { LiveBoard } from "@/server/modules/matches/queries";
 import { MatchScoreboard, MatchScoreboardFromView } from "./match-scoreboard";
@@ -7,13 +8,17 @@ function teamName(board: LiveBoard, teamId: string): string {
   return board.teams.find((team) => team.id === teamId)?.name ?? "Time";
 }
 
+function playableTeams(board: LiveBoard) {
+  return board.teams.filter((team) => isPlayableTeamKind(team.kind));
+}
+
 function defaultPair(board: LiveBoard): { teamAId: string; teamBId: string } | null {
   if (board.current?.awaitingKickoff) {
     return { teamAId: board.current.teamA.id, teamBId: board.current.teamB.id };
   }
   if (board.suggested) return { teamAId: board.suggested.teamAId, teamBId: board.suggested.teamBId };
   if (board.softHint) return { teamAId: board.softHint.teamAId, teamBId: board.softHint.teamBId };
-  const teams = board.teams.filter((team) => team.kind === "REGULAR");
+  const teams = playableTeams(board);
   if (teams.length >= 2) return { teamAId: teams[0].id, teamBId: teams[1].id };
   return null;
 }
@@ -109,9 +114,7 @@ export function MatchPanel({ board }: { board: LiveBoard }) {
 }
 
 function WaitingHint({ board, currentTeamIds }: { board: LiveBoard; currentTeamIds: string[] }) {
-  const waiting = board.teams.filter(
-    (team) => team.kind === "REGULAR" && !currentTeamIds.includes(team.id),
-  );
+  const waiting = playableTeams(board).filter((team) => !currentTeamIds.includes(team.id));
   if (waiting.length === 0) return null;
   return (
     <p className="text-center text-sm text-white/60">

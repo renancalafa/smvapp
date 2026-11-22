@@ -78,8 +78,12 @@ export type TeamDisplayInput = {
   position: number | null;
 };
 
+/** Identidade visual canônica da Panela (TeamKind.BIRTHDAY) — não depende de cor/posição. */
+export const BIRTHDAY_TEAM_DISPLAY_NAME = "Panela";
+export const BIRTHDAY_TEAM_COLOR_HEX = "#C9A227";
+
 export type TeamDisplay = {
-  /** Rótulo estável para UI (Branco/Azul/…). */
+  /** Rótulo estável para UI (Branco/Azul/… / Panela / Rotativos). */
   displayName: string;
   /** Hex para badge; null se não houver camisa. */
   colorHex: string | null;
@@ -89,6 +93,7 @@ export type TeamDisplay = {
 /**
  * Resolve nome/cor de exibição sem alterar o banco.
  * REGULAR com posição 1–4 → camisa da posição (legado "Time N" incluso).
+ * BIRTHDAY → sempre "Panela" (ignora nome/cor persistidos e posição).
  * ROTATION_POOL → nome persistido (Rotativos).
  */
 export function resolveTeamDisplay(input: TeamDisplayInput): TeamDisplay {
@@ -101,8 +106,8 @@ export function resolveTeamDisplay(input: TeamDisplayInput): TeamDisplay {
   }
   if (input.kind === "BIRTHDAY") {
     return {
-      displayName: input.name || "Panela",
-      colorHex: input.color ?? "#f59e0b",
+      displayName: BIRTHDAY_TEAM_DISPLAY_NAME,
+      colorHex: BIRTHDAY_TEAM_COLOR_HEX,
       jersey: null,
     };
   }

@@ -65,14 +65,24 @@ export type LiveBoard = {
   participantsFrozen: boolean;
 };
 
-async function loadRegularQueue(sessionId: string): Promise<QueueTeam[]> {
+/** Fila Rei da Mesa: REGULAR + BIRTHDAY (Panela legado usa posição do DrawTeam). */
+async function loadPlayableQueue(sessionId: string): Promise<QueueTeam[]> {
   const teams = await db.sessionTeam.findMany({
-    where: { gameSessionId: sessionId, kind: "REGULAR" },
-    select: { id: true, initialQueuePosition: true },
+    where: { gameSessionId: sessionId, kind: { in: ["REGULAR", "BIRTHDAY"] } },
+    select: {
+      id: true,
+      kind: true,
+      initialQueuePosition: true,
+      sourceDrawTeam: { select: { position: true } },
+    },
   });
-  return teams
-    .filter((team): team is { id: string; initialQueuePosition: number } => team.initialQueuePosition !== null)
-    .map((team) => ({ id: team.id, initialQueuePosition: team.initialQueuePosition }));
+  return teams.flatMap((team) => {
+    const initialQueuePosition =
+      team.initialQueuePosition ??
+      (team.kind === "BIRTHDAY" ? team.sourceDrawTeam?.position ?? null : null);
+    if (initialQueuePosition === null) return [];
+    return [{ id: team.id, initialQueuePosition }];
+  });
 }
 
 export async function getLiveBoard(groupId: string, sessionId: string, now = new Date()): Promise<LiveBoard | null> {
@@ -161,7 +171,7 @@ export async function getLiveBoard(groupId: string, sessionId: string, now = new
       };
     });
 
-  const regular = await loadRegularQueue(sessionId);
+  const regular = await loadPlayableQueue(sessionId);
   const teamCount = regular.length === 3 || regular.length === 4 ? regular.length : null;
   let suggested: LiveBoard["suggested"] = null;
   let softHint: LiveBoard["softHint"] = null;

@@ -90,7 +90,10 @@ export function HomeLastSessionCard({
               <TeamBadge
                 name={championTeam.name}
                 color={championTeam.color}
-                position={championTeam.initialQueuePosition}
+                kind={championTeam.kind}
+                position={
+                  championTeam.kind === "REGULAR" ? championTeam.initialQueuePosition : null
+                }
                 size="md"
                 className="text-2xl"
               />

@@ -27,7 +27,11 @@ import {
 import { createRng } from "@/domain/draw/random";
 import { playerStrength, toDrawPlayerV3 } from "@/domain/draw/strength";
 import { isAwaitingKickoff } from "@/domain/match/kickoff";
-import { drawTeamIdentity } from "@/domain/team/colors";
+import {
+  BIRTHDAY_TEAM_COLOR_HEX,
+  BIRTHDAY_TEAM_DISPLAY_NAME,
+  drawTeamIdentity,
+} from "@/domain/team/colors";
 import { loadApprovedBirthdayTeamForDraw } from "@/server/modules/birthday/service";
 import type {
   DrawDecisionMethod,
@@ -422,7 +426,7 @@ async function createDrawLocked(
                 const isBirthday = Boolean(birthday) && teamIndex === 0;
                 const position = teamIndex + 1;
                 const identity = isBirthday
-                  ? { name: "Panela", color: "#f59e0b" }
+                  ? { name: BIRTHDAY_TEAM_DISPLAY_NAME, color: BIRTHDAY_TEAM_COLOR_HEX }
                   : drawTeamIdentity(birthday ? position - 1 : position);
                 return {
                   position,
@@ -538,7 +542,8 @@ async function decideLocked(
         kind: team.kind,
         name: team.name,
         color: team.color,
-        initialQueuePosition: team.kind === "REGULAR" ? team.position : null,
+        // REGULAR e BIRTHDAY entram na rotação Rei da Mesa; ROTATION_POOL fica de fora.
+        initialQueuePosition: team.kind === "ROTATION_POOL" ? null : team.position,
         players: { create: members.map((memberId) => ({ memberId })) },
       },
     });

@@ -113,7 +113,10 @@ export function RodadaRecapView({
                         <TeamBadge
                           name={match.teamAName}
                           color={teamA?.color ?? null}
-                          position={teamA?.initialQueuePosition}
+                          kind={teamA?.kind}
+                          position={
+                            teamA?.kind === "REGULAR" ? teamA.initialQueuePosition : null
+                          }
                         />
                         <span className="tabular-nums text-smv-gold-bright">
                           {match.scoreA}–{match.scoreB}
@@ -121,7 +124,10 @@ export function RodadaRecapView({
                         <TeamBadge
                           name={match.teamBName}
                           color={teamB?.color ?? null}
-                          position={teamB?.initialQueuePosition}
+                          kind={teamB?.kind}
+                          position={
+                            teamB?.kind === "REGULAR" ? teamB.initialQueuePosition : null
+                          }
                         />
                       </p>
                       {match.penaltyWinnerTeamId && (
@@ -170,7 +176,8 @@ export function RodadaRecapView({
                 <TeamBadge
                   name={team.name}
                   color={team.color}
-                  position={team.initialQueuePosition}
+                  kind={team.kind}
+                  position={team.kind === "REGULAR" ? team.initialQueuePosition : null}
                   size="md"
                 />
               </h3>
@@ -276,7 +283,8 @@ function ChampionCard({ recap }: { recap: RodadaRecap }) {
           <TeamBadge
             name={champion.teamName}
             color={team?.color ?? null}
-            position={team?.initialQueuePosition}
+            kind={team?.kind}
+            position={team?.kind === "REGULAR" ? team.initialQueuePosition : null}
             size="md"
             className="text-3xl"
           />
@@ -338,7 +346,8 @@ function ChampionCard({ recap }: { recap: RodadaRecap }) {
                 <TeamBadge
                   name={champion.teamNames[index] ?? teamId}
                   color={team?.color ?? null}
-                  position={team?.initialQueuePosition}
+                  kind={team?.kind}
+                  position={team?.kind === "REGULAR" ? team.initialQueuePosition : null}
                 />
               </li>
             );
@@ -438,7 +447,8 @@ function StandingsList({ recap }: { recap: RodadaRecap }) {
                     <TeamBadge
                       name={row.name}
                       color={row.color}
-                      position={team?.initialQueuePosition}
+                      kind={team?.kind}
+                      position={team?.kind === "REGULAR" ? team.initialQueuePosition : null}
                       size="md"
                     />
                     {row.rankTied ? (
@@ -492,7 +502,8 @@ function HeadToHeadTable({ recap }: { recap: RodadaRecap }) {
                   <TeamBadge
                     name={team?.name ?? "—"}
                     color={team?.color ?? null}
-                    position={team?.initialQueuePosition}
+                    kind={team?.kind}
+                    position={team?.kind === "REGULAR" ? team.initialQueuePosition : null}
                     showLabel
                   />
                 </th>
@@ -509,7 +520,10 @@ function HeadToHeadTable({ recap }: { recap: RodadaRecap }) {
                   <TeamBadge
                     name={rowTeam?.name ?? "—"}
                     color={rowTeam?.color ?? null}
-                    position={rowTeam?.initialQueuePosition}
+                    kind={rowTeam?.kind}
+                    position={
+                      rowTeam?.kind === "REGULAR" ? rowTeam.initialQueuePosition : null
+                    }
                   />
                 </th>
                 {teamIds.map((colId) => {

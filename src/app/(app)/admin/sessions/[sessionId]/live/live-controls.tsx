@@ -7,7 +7,9 @@ import {
   type ScoreboardPlayer,
 } from "@/app/(app)/sessions/match/match-scoreboard";
 import { computeDisplayedRemainingMs, MatchTimer } from "@/app/(app)/sessions/match/match-timer";
+import { TeamBadge } from "@/components/team-badge";
 import { MATCH_EVENT_LABELS } from "@/domain/match/events";
+import { isPlayableTeamKind } from "@/domain/match/queue";
 import {
   darkAlertError,
   darkAlertSuccess,
@@ -69,8 +71,9 @@ function teamName(board: LiveBoard, teamId: string): string {
   return board.teams.find((team) => team.id === teamId)?.name ?? "Time";
 }
 
-function regularTeams(board: LiveBoard) {
-  return board.teams.filter((team) => team.kind === "REGULAR");
+/** REGULAR + BIRTHDAY (Panela); exclui ROTATION_POOL. */
+function playableTeams(board: LiveBoard) {
+  return board.teams.filter((team) => isPlayableTeamKind(team.kind));
 }
 
 function defaultPair(board: LiveBoard): { teamAId: string; teamBId: string } | null {
@@ -79,7 +82,7 @@ function defaultPair(board: LiveBoard): { teamAId: string; teamBId: string } | n
   }
   if (board.suggested) return { teamAId: board.suggested.teamAId, teamBId: board.suggested.teamBId };
   if (board.softHint) return { teamAId: board.softHint.teamAId, teamBId: board.softHint.teamBId };
-  const teams = regularTeams(board);
+  const teams = playableTeams(board);
   if (teams.length >= 2) return { teamAId: teams[0].id, teamBId: teams[1].id };
   return null;
 }
@@ -112,7 +115,7 @@ export function LiveControls({ board }: { board: LiveBoard }) {
 
   if (!board.teamCount) {
     return (
-      <p className={darkEmptyCompact}>É preciso um sorteio decidido com 3 ou 4 times regulares.</p>
+      <p className={darkEmptyCompact}>É preciso um sorteio decidido com 3 ou 4 times jogáveis.</p>
     );
   }
 
@@ -166,7 +169,7 @@ function PreKickoffAdmin({
 
   if (!teamAId || !teamBId) {
     return (
-      <p className={darkEmptyCompact}>Não há times regulares suficientes para montar a partida.</p>
+      <p className={darkEmptyCompact}>Não há times jogáveis suficientes para montar a partida.</p>
     );
   }
 
@@ -176,19 +179,21 @@ function PreKickoffAdmin({
     id: teamAId,
     name: teamName(board, teamAId),
     color: teamAMeta?.color ?? null,
+    kind: teamAMeta?.kind ?? null,
     position: teamAMeta?.initialQueuePosition ?? null,
   };
   const teamB = {
     id: teamBId,
     name: teamName(board, teamBId),
     color: teamBMeta?.color ?? null,
+    kind: teamBMeta?.kind ?? null,
     position: teamBMeta?.initialQueuePosition ?? null,
   };
   const players: ScoreboardPlayer[] = [
     ...(board.rostersByTeamId[teamAId] ?? []),
     ...(board.rostersByTeamId[teamBId] ?? []),
   ];
-  const candidates = regularTeams(board).filter(
+  const candidates = playableTeams(board).filter(
     (team) => team.id !== (picking === "A" ? teamBId : teamAId),
   );
 
@@ -421,7 +426,7 @@ function TeamPickerSheet({
   onClose,
 }: {
   title: string;
-  candidates: { id: string; name: string }[];
+  candidates: LiveBoard["teams"][number][];
   onSelect: (teamId: string) => void;
   onClose: () => void;
 }) {
@@ -452,9 +457,19 @@ function TeamPickerSheet({
               <button
                 type="button"
                 onClick={() => onSelect(team.id)}
-                className="min-h-12 w-full rounded-xl border border-white/15 px-4 text-left text-sm font-medium text-white active:bg-smv-gold/15"
+                className={`min-h-12 w-full rounded-xl border px-4 text-left text-sm font-medium active:bg-smv-gold/15 ${
+                  team.kind === "BIRTHDAY"
+                    ? "border-smv-gold/40 bg-smv-gold/10 text-smv-gold-bright"
+                    : "border-white/15 text-white"
+                }`}
               >
-                {team.name}
+                <TeamBadge
+                  name={team.name}
+                  color={team.color}
+                  kind={team.kind}
+                  position={team.kind === "REGULAR" ? team.initialQueuePosition : null}
+                  size="md"
+                />
               </button>
             </li>
           ))}

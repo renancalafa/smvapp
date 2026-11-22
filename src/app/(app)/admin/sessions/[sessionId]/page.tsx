@@ -233,9 +233,10 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
           }
           candidates={confirmable.map((member) => ({
             value: member.id,
-            label: `${member.nickname ? `${member.user.name} (${member.nickname})` : member.user.name} · ${
-              member.modality === "MONTHLY" ? "Mensalista" : "Diarista"
-            }`,
+            label: member.nickname
+              ? `${member.user.name} (${member.nickname})`
+              : member.user.name,
+            modality: member.modality,
           }))}
         />
       )}
@@ -252,6 +253,7 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
           candidates={roster.includable.map((member) => ({
             value: member.id,
             label: member.nickname ? `${member.user.name} (${member.nickname})` : member.user.name,
+            modality: member.modality,
           }))}
           participants={board.participants.map((registration) => ({
             value: registration.id,

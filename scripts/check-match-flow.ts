@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { isAwaitingKickoff, matchClockHasStarted } from "../src/domain/match/kickoff";
 import {
+  isPlayableTeamKind,
   scoreFromEvents,
   softFirstMatchHint,
   suggestMatchupAfterHistory,
@@ -84,6 +85,22 @@ function domainChecks() {
 
   const waiting = waitingForMatchup([t1, t2, t3, t4], "4", "2", null);
   check("espera de 4×2 = 1,3 por posição", waiting.map((t) => t.id).join(",") === "1,3");
+
+  check("BIRTHDAY é jogável", isPlayableTeamKind("BIRTHDAY"));
+  check("ROTATION_POOL não é jogável", !isPlayableTeamKind("ROTATION_POOL"));
+  const withPanela = waitingForMatchup([t1, t2, t3, t4], "1", "3", null);
+  check(
+    "Panela (posição 1) pode estar em campo na rotação",
+    withPanela.map((t) => t.id).join(",") === "2,4",
+  );
+  const afterPanelaWin = suggestMatchupAfterHistory({
+    regularTeams: [t1, t2, t3, t4],
+    finished: [{ teamAId: "1", teamBId: "3", scoreA: 2, scoreB: 1, penaltyWinnerTeamId: null }],
+  });
+  check(
+    "após Panela×Preto vitória da Panela, sugere Panela×próximo",
+    !!afterPanelaWin && afterPanelaWin.teamAId === "1" && afterPanelaWin.teamBId === "2",
+  );
 
   const win = suggestNextMatch({
     teamCount: 4,

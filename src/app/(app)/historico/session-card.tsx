@@ -31,7 +31,8 @@ function ChampionBadge({ summary }: { summary: HistoricoSessionSummary }) {
     <TeamBadge
       name={champion.teamName}
       color={team?.color ?? null}
-      position={team?.initialQueuePosition}
+      kind={team?.kind}
+      position={team?.kind === "REGULAR" ? team.initialQueuePosition : null}
       size="md"
     />
   );

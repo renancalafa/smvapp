@@ -123,7 +123,8 @@ export function SessionDetailTabs({
                         <TeamBadge
                           name={match.teamAName}
                           color={teamA?.color ?? null}
-                          position={teamA?.initialQueuePosition}
+                          kind={teamA?.kind}
+                          position={teamA?.kind === "REGULAR" ? teamA.initialQueuePosition : null}
                         />
                         <span className="mx-2 font-semibold tabular-nums text-smv-gold-bright">
                           {match.scoreA}×{match.scoreB}
@@ -131,7 +132,8 @@ export function SessionDetailTabs({
                         <TeamBadge
                           name={match.teamBName}
                           color={teamB?.color ?? null}
-                          position={teamB?.initialQueuePosition}
+                          kind={teamB?.kind}
+                          position={teamB?.kind === "REGULAR" ? teamB.initialQueuePosition : null}
                         />
                         {match.penaltyWinnerTeamId && match.scoreA === match.scoreB ? (
                           <span className="ml-2 text-xs text-white/45">pênaltis</span>
@@ -320,7 +322,10 @@ export function SessionDetailTabs({
                           <TeamBadge
                             name={row.name}
                             color={row.color}
-                            position={team?.initialQueuePosition}
+                            kind={team?.kind}
+                            position={
+                              team?.kind === "REGULAR" ? team.initialQueuePosition : null
+                            }
                           />
                         </td>
                         <td className="px-1.5 py-2 text-center tabular-nums text-white/80">{row.played}</td>
@@ -346,7 +351,8 @@ export function SessionDetailTabs({
                   <TeamBadge
                     name={team.name}
                     color={team.color}
-                    position={team.initialQueuePosition}
+                    kind={team.kind}
+                    position={team.kind === "REGULAR" ? team.initialQueuePosition : null}
                   />
                   <p className="mt-1 text-xs text-white/55">
                     {team.players.length === 0

@@ -24,8 +24,20 @@ export type MatchView = {
   endedAt: string | null;
   plannedDurationSec: number;
   penaltyWinnerTeamId: string | null;
-  teamA: { id: string; name: string; color: string | null; position: number | null };
-  teamB: { id: string; name: string; color: string | null; position: number | null };
+  teamA: {
+    id: string;
+    name: string;
+    color: string | null;
+    kind: "REGULAR" | "BIRTHDAY" | "ROTATION_POOL";
+    position: number | null;
+  };
+  teamB: {
+    id: string;
+    name: string;
+    color: string | null;
+    kind: "REGULAR" | "BIRTHDAY" | "ROTATION_POOL";
+    position: number | null;
+  };
   scoreA: number;
   scoreB: number;
   elapsedMs: number;
@@ -149,6 +161,7 @@ export async function buildMatchView(tx: Tx, matchId: string, now = new Date()):
         id: match.teamA.id,
         name: display.displayName,
         color: display.colorHex,
+        kind: match.teamA.kind,
         position: match.teamA.initialQueuePosition,
       };
     })(),
@@ -163,6 +176,7 @@ export async function buildMatchView(tx: Tx, matchId: string, now = new Date()):
         id: match.teamB.id,
         name: display.displayName,
         color: display.colorHex,
+        kind: match.teamB.kind,
         position: match.teamB.initialQueuePosition,
       };
     })(),

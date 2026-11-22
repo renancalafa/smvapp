@@ -71,6 +71,19 @@ function check(name: string, ok: boolean) {
   });
   check("ROTATION_POOL permanece Rotativos", pool.displayName === "Rotativos" && pool.jersey === null);
 
+  const birthday = resolveTeamDisplay({
+    name: "Branco",
+    color: "#F3F4F6",
+    kind: "BIRTHDAY",
+    position: 1,
+  });
+  check(
+    "BIRTHDAY → Panela (ignora nome/cor/posição)",
+    birthday.displayName === "Panela" &&
+      birthday.colorHex === "#C9A227" &&
+      birthday.jersey === null,
+  );
+
   // Não depende de ordem de IDs: posição 4 é Vermelho mesmo com id "aaa".
   const byPos = resolveTeamDisplay({
     name: "Time 4",

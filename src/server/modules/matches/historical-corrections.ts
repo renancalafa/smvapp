@@ -89,12 +89,12 @@ type LockedMatch = {
   plannedDurationSec: number;
 };
 
-async function loadRegularTeamCount(tx: Tx, sessionId: string): Promise<3 | 4> {
+async function loadPlayableTeamCount(tx: Tx, sessionId: string): Promise<3 | 4> {
   const count = await tx.sessionTeam.count({
-    where: { gameSessionId: sessionId, kind: "REGULAR" },
+    where: { gameSessionId: sessionId, kind: { in: ["REGULAR", "BIRTHDAY"] } },
   });
   if (count !== 3 && count !== 4) {
-    throw new UserFacingError("Correção histórica exige 3 ou 4 times regulares na sessão.");
+    throw new UserFacingError("Correção histórica exige 3 ou 4 times jogáveis na sessão.");
   }
   return count;
 }
@@ -237,7 +237,7 @@ async function assertScoreIntegrity(
   match: LockedMatch,
   nextEvents: ReadonlyArray<{ type: string; teamId: string; voidedAt: Date | null }>,
 ): Promise<{ scoreChanged: boolean; outcomeChanged: boolean; beforeScoreA: number; beforeScoreB: number; afterScoreA: number; afterScoreB: number }> {
-  const teamCount = await loadRegularTeamCount(tx, match.gameSessionId);
+  const teamCount = await loadPlayableTeamCount(tx, match.gameSessionId);
   const currentEvents = await loadActiveEvents(tx, match.id);
   let before;
   let after;

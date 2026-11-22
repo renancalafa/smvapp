@@ -40,14 +40,17 @@ export function OptionCard({
             className={`rounded-xl px-3 py-2 ${
               team.kind === "ROTATION_POOL"
                 ? "col-span-2 bg-amber-400/10 ring-1 ring-amber-300/25"
-                : "bg-black/25 ring-1 ring-white/10"
+                : team.kind === "BIRTHDAY"
+                  ? "bg-smv-gold/10 ring-1 ring-smv-gold/30"
+                  : "bg-black/25 ring-1 ring-white/10"
             }`}
           >
             <h4 className="flex items-baseline justify-between text-sm font-medium text-white">
               <TeamBadge
                 name={team.name}
                 color={team.color}
-                position={team.kind === "ROTATION_POOL" ? null : team.position}
+                kind={team.kind}
+                position={team.kind === "REGULAR" ? team.position : null}
               />
               {team.strengthTotal !== null && (
                 <span className="text-xs tabular-nums text-white/50">{team.strengthTotal}</span>

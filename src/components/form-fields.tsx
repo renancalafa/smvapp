@@ -25,22 +25,55 @@ export function TextField({ label, name, hint, className, ...props }: TextFieldP
   );
 }
 
+type SelectOption = { value: string; label: string; disabled?: boolean };
+type SelectOptionGroup = { label: string; options: SelectOption[] };
+
 type SelectFieldProps = SelectHTMLAttributes<HTMLSelectElement> & {
   label: string;
   name: string;
-  options: { value: string; label: string; disabled?: boolean }[];
+  /** Opções soltas (ex.: placeholder). Combinável com `groups`. */
+  options?: SelectOption[];
+  /** Agrupamento acessível via `<optgroup>` (ex.: Mensalistas / Diaristas). */
+  groups?: SelectOptionGroup[];
   hint?: string;
 };
 
-export function SelectField({ label, name, options, hint, className, ...props }: SelectFieldProps) {
+export function SelectField({
+  label,
+  name,
+  options = [],
+  groups,
+  hint,
+  className,
+  ...props
+}: SelectFieldProps) {
   return (
     <label className={darkLabel}>
       {label}
       <select name={name} className={`${darkControl}${className ? ` ${className}` : ""}`} {...props}>
         {options.map((option) => (
-          <option key={option.value} value={option.value} disabled={option.disabled} className="bg-smv-navy text-smv-cream">
+          <option
+            key={option.value || "__empty__"}
+            value={option.value}
+            disabled={option.disabled}
+            className="bg-smv-navy text-smv-cream"
+          >
             {option.label}
           </option>
+        ))}
+        {groups?.map((group) => (
+          <optgroup key={group.label} label={group.label} className="bg-smv-navy text-smv-cream">
+            {group.options.map((option) => (
+              <option
+                key={option.value}
+                value={option.value}
+                disabled={option.disabled}
+                className="bg-smv-navy text-smv-cream"
+              >
+                {option.label}
+              </option>
+            ))}
+          </optgroup>
         ))}
       </select>
       {hint && <span className={darkHint}>{hint}</span>}
