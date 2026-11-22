@@ -1,10 +1,23 @@
 "use client";
 
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  startTransition,
+  type ReactNode,
+} from "react";
 import { usePathname } from "next/navigation";
-import { startTransition, useEffect, useState } from "react";
 import { BottomNav, SideNav, type NavIcon, type NavItem } from "./app-nav";
 
-type NightSlot = { href: "/rodada" | "/live"; label: "Rodada" | "Ao Vivo"; icon: NavIcon };
+export type NightSlot = {
+  href: "/rodada" | "/live";
+  label: "Rodada" | "Ao Vivo";
+  icon: NavIcon;
+};
+
+const NightNavContext = createContext<NightSlot | null>(null);
 
 function withNightSlot(items: NavItem[], night: NightSlot): NavItem[] {
   return items.map((item) =>
@@ -14,30 +27,38 @@ function withNightSlot(items: NavItem[], night: NightSlot): NavItem[] {
   );
 }
 
+let nightSlotInflight: Promise<NightSlot | null> | null = null;
+
 async function fetchNightSlot(): Promise<NightSlot | null> {
-  try {
-    const response = await fetch("/api/night-nav", {
-      method: "GET",
-      cache: "no-store",
-      credentials: "same-origin",
-    });
-    if (!response.ok) return null;
-    const data = (await response.json()) as { href?: string; label?: string };
-    if (data.href !== "/live" && data.href !== "/rodada") return null;
-    if (data.label !== "Ao Vivo" && data.label !== "Rodada") return null;
-    return {
-      href: data.href,
-      label: data.label,
-      icon: data.href === "/live" ? "live" : "rodada",
-    };
-  } catch {
-    return null;
-  }
+  if (nightSlotInflight) return nightSlotInflight;
+  nightSlotInflight = (async () => {
+    try {
+      const response = await fetch("/api/night-nav", {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (!response.ok) return null;
+      const data = (await response.json()) as { href?: string; label?: string };
+      if (data.href !== "/live" && data.href !== "/rodada") return null;
+      if (data.label !== "Ao Vivo" && data.label !== "Rodada") return null;
+      return {
+        href: data.href,
+        label: data.label,
+        icon: data.href === "/live" ? "live" : "rodada",
+      };
+    } catch {
+      return null;
+    } finally {
+      nightSlotInflight = null;
+    }
+  })();
+  return nightSlotInflight;
 }
 
 /**
- * Mantém o slot exclusivo Rodada/Ao Vivo alinhado ao servidor após sorteio,
- * invalidação e encerramento — o layout RSC sozinho não reexecuta em soft-nav.
+ * Single live Rodada/Ao Vivo subscription for the whole app chrome.
+ * Side + bottom navs read the same slot — one /api/night-nav per pathname/focus.
  */
 function useLiveNightSlot(initial: NightSlot): NightSlot {
   const pathname = usePathname();
@@ -55,6 +76,7 @@ function useLiveNightSlot(initial: NightSlot): NightSlot {
     void fetchNightSlot().then(apply);
 
     const onFocus = () => {
+      if (document.visibilityState === "hidden") return;
       void fetchNightSlot().then(apply);
     };
     window.addEventListener("focus", onFocus);
@@ -69,6 +91,21 @@ function useLiveNightSlot(initial: NightSlot): NightSlot {
   return night;
 }
 
+export function NightNavProvider({
+  initialNight,
+  children,
+}: {
+  initialNight: NightSlot;
+  children: ReactNode;
+}) {
+  const night = useLiveNightSlot(initialNight);
+  return <NightNavContext.Provider value={night}>{children}</NightNavContext.Provider>;
+}
+
+function useSharedNightSlot(fallback: NightSlot): NightSlot {
+  return useContext(NightNavContext) ?? fallback;
+}
+
 export function NightAwareBottomNav({
   items,
   initialNight,
@@ -80,7 +117,7 @@ export function NightAwareBottomNav({
   showAdminInMore: boolean;
   showNiveisInMore?: boolean;
 }) {
-  const night = useLiveNightSlot(initialNight);
+  const night = useSharedNightSlot(initialNight);
   return (
     <BottomNav
       items={withNightSlot(items, night)}
@@ -99,6 +136,6 @@ export function NightAwareSideNav({
   initialNight: NightSlot;
   showAdmin?: boolean;
 }) {
-  const night = useLiveNightSlot(initialNight);
+  const night = useSharedNightSlot(initialNight);
   return <SideNav items={withNightSlot(items, night)} showAdmin={showAdmin} />;
 }

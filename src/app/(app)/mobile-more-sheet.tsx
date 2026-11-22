@@ -50,6 +50,7 @@ function AdminMoreGroup({
               <li key={item.href}>
                 <Link
                   href={item.href}
+                  prefetch={false}
                   onClick={onNavigate}
                   {...(active ? { "aria-current": "page" as const } : {})}
                   className={`flex min-h-11 w-full items-center rounded-xl px-3 text-sm transition-colors hover:bg-white/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold ${
@@ -175,6 +176,7 @@ export function MobileMoreSheet({
             <li>
               <Link
                 href="/niveis"
+                prefetch={false}
                 className={itemClass}
                 onClick={onClose}
                 {...(pathname === "/niveis" || pathname.startsWith("/niveis/")
@@ -186,17 +188,17 @@ export function MobileMoreSheet({
             </li>
           ) : null}
           <li>
-            <Link href="/financeiro" className={itemClass} onClick={onClose}>
+            <Link href="/financeiro" prefetch={false} className={itemClass} onClick={onClose}>
               Financeiro
             </Link>
           </li>
           <li>
-            <Link href="/pagamentos" className={itemClass} onClick={onClose}>
+            <Link href="/pagamentos" prefetch={false} className={itemClass} onClick={onClose}>
               Pagamentos
             </Link>
           </li>
           <li>
-            <Link href="/account" className={itemClass} onClick={onClose}>
+            <Link href="/account" prefetch={false} className={itemClass} onClick={onClose}>
               Conta
             </Link>
           </li>

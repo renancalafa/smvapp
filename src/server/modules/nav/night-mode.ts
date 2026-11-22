@@ -1,5 +1,5 @@
 import "server-only";
-import { matchClockHasStarted } from "@/domain/match/kickoff";
+import { matchClockHasStarted, type KickoffTimestamps } from "@/domain/match/kickoff";
 import {
   nightNavItem,
   resolveNightNavMode,
@@ -12,31 +12,77 @@ import { db } from "@/server/db";
 export type { NightNavMode };
 export { nightNavItem };
 
-/** Carrega sessões + draws do grupo e resolve Rodada ↔ Ao Vivo. */
+const sessionSelect = {
+  id: true,
+  status: true,
+  startsAt: true,
+  endsAt: true,
+  maxExtraMinutes: true,
+  finishedAt: true,
+  matches: {
+    where: { status: "IN_PROGRESS" as const },
+    select: {
+      status: true,
+      startedAt: true,
+      pausedAt: true,
+      pausedTotalMs: true,
+    },
+  },
+} as const;
+
+function toModeSession(session: {
+  id: string;
+  status: NightModeSession["status"];
+  startsAt: Date;
+  endsAt: Date;
+  maxExtraMinutes: number;
+  finishedAt: Date | null;
+  matches: Array<{
+    status: KickoffTimestamps["status"];
+    startedAt: Date;
+    pausedAt: Date | null;
+    pausedTotalMs: number;
+  }>;
+}): NightModeSession {
+  return {
+    id: session.id,
+    status: session.status,
+    startsAtMs: session.startsAt.getTime(),
+    endsAtMs: session.endsAt.getTime(),
+    maxExtraMinutes: session.maxExtraMinutes,
+    finishedAtMs: session.finishedAt?.getTime() ?? null,
+    hasActiveMatch: session.matches.some((match) => matchClockHasStarted(match)),
+  };
+}
+
+/**
+ * Carrega só o necessário para Rodada ↔ Ao Vivo:
+ * - sessões vivas (não FINISHED/CANCELLED)
+ * - a FINISHED mais recente (para recap)
+ * - draws de sessões não canceladas
+ * Sem mudar a lógica de resolveNightNavMode.
+ */
 export async function getNightNavMode(groupId: string, now = new Date()): Promise<NightNavMode> {
-  const [sessions, draws] = await Promise.all([
+  const [activeSessions, latestFinished, draws] = await Promise.all([
     db.gameSession.findMany({
-      where: { groupId },
-      select: {
-        id: true,
-        status: true,
-        startsAt: true,
-        endsAt: true,
-        maxExtraMinutes: true,
-        finishedAt: true,
-        matches: {
-          where: { status: "IN_PROGRESS" },
-          select: {
-            status: true,
-            startedAt: true,
-            pausedAt: true,
-            pausedTotalMs: true,
-          },
-        },
+      where: {
+        groupId,
+        status: { in: ["SCHEDULED", "OPEN", "LOCKED", "IN_PROGRESS"] },
       },
+      select: sessionSelect,
+    }),
+    db.gameSession.findFirst({
+      where: { groupId, status: "FINISHED" },
+      orderBy: [{ finishedAt: "desc" }, { id: "asc" }],
+      select: sessionSelect,
     }),
     db.draw.findMany({
-      where: { gameSession: { groupId } },
+      where: {
+        gameSession: {
+          groupId,
+          status: { not: "CANCELLED" },
+        },
+      },
       select: {
         gameSessionId: true,
         status: true,
@@ -46,15 +92,10 @@ export async function getNightNavMode(groupId: string, now = new Date()): Promis
     }),
   ]);
 
-  const modeSessions: NightModeSession[] = sessions.map((session) => ({
-    id: session.id,
-    status: session.status,
-    startsAtMs: session.startsAt.getTime(),
-    endsAtMs: session.endsAt.getTime(),
-    maxExtraMinutes: session.maxExtraMinutes,
-    finishedAtMs: session.finishedAt?.getTime() ?? null,
-    hasActiveMatch: session.matches.some((match) => matchClockHasStarted(match)),
-  }));
+  const sessions: NightModeSession[] = activeSessions.map(toModeSession);
+  if (latestFinished) {
+    sessions.push(toModeSession(latestFinished));
+  }
 
   const modeDraws: NightModeDraw[] = draws.map((draw) => ({
     gameSessionId: draw.gameSessionId,
@@ -63,5 +104,5 @@ export async function getNightNavMode(groupId: string, now = new Date()): Promis
     invalidatedAtMs: draw.invalidatedAt?.getTime() ?? null,
   }));
 
-  return resolveNightNavMode(modeSessions, modeDraws, now.getTime());
+  return resolveNightNavMode(sessions, modeDraws, now.getTime());
 }

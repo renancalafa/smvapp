@@ -84,23 +84,57 @@ function useHydratedPathname(): string | null {
   return hydrated ? pathname : null;
 }
 
-/** Inline pending hint — must be a Link descendant (useLinkStatus). */
-function NavPendingHint() {
+/** Prefetch high-traffic destinations; skip admin trees and heavier secondary pages. */
+export function navLinkPrefetch(href: string): boolean | undefined {
+  if (href.startsWith("/admin")) return false;
+  if (
+    href === "/" ||
+    href === "/historico" ||
+    href === "/rodada" ||
+    href === "/live" ||
+    href === "/stats"
+  ) {
+    return undefined;
+  }
+  return false;
+}
+
+/**
+ * Pending chrome for a Link descendant (`useLinkStatus`).
+ * Highlights the destination without changing layout size.
+ */
+function NavPendingChrome({ compact = false }: { compact?: boolean }) {
   const { pending } = useLinkStatus();
+  if (!pending) return null;
   return (
-    <span
-      aria-hidden="true"
-      className={`pointer-events-none absolute inset-0 rounded-[inherit] bg-smv-gold/10 transition-opacity duration-150 ${
-        pending ? "opacity-100" : "opacity-0"
-      }`}
-    />
+    <>
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-[inherit] bg-smv-gold/25 ring-1 ring-inset ring-smv-gold/50 motion-reduce:bg-smv-gold/15 motion-reduce:ring-smv-gold/35"
+      />
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute ${
+          compact ? "right-1 top-1 size-1.5" : "right-1.5 top-1.5 size-2"
+        } rounded-full bg-smv-gold-bright shadow-[0_0_0_2px_rgba(11,31,51,0.9)] motion-safe:animate-pulse motion-reduce:animate-none`}
+      />
+      <span className="sr-only">Carregando…</span>
+    </>
   );
 }
 
-function navLinkPrefetch(item: NavItem): true | undefined {
-  // Dynamic /panela/[sessionId] is not auto-prefetched without a loading boundary;
-  // keep an explicit full prefetch so production soft-nav stays warm.
-  return item.icon === "panela" ? true : undefined;
+/** Text/icon turn gold while the linked route is pending. */
+function NavPendingTone({
+  children,
+  className = "relative",
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const { pending } = useLinkStatus();
+  return (
+    <span className={`${className}${pending ? " text-smv-gold-bright" : ""}`}>{children}</span>
+  );
 }
 
 /** Barra inferior fixa (5 itens), só no celular. */
@@ -153,11 +187,9 @@ export function BottomNav({
               <li key={item.href} className="min-w-0">
                 <Link
                   href={item.href}
-                  prefetch={navLinkPrefetch(item)}
+                  prefetch={navLinkPrefetch(item.href)}
                   {...(active ? { "aria-current": "page" as const } : {})}
-                  aria-label={
-                    attention ? `${item.label} — ação pendente` : undefined
-                  }
+                  aria-label={attention ? `${item.label} — ação pendente` : undefined}
                   className={`relative flex min-h-16 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-[10px] font-medium leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold focus-visible:ring-inset sm:text-xs ${
                     active
                       ? "text-smv-gold-bright"
@@ -166,17 +198,19 @@ export function BottomNav({
                         : "text-white/55 active:text-smv-cream"
                   }`}
                 >
-                  <NavPendingHint />
-                  <span className="relative">
-                    <Icon name={item.icon} className="size-5 shrink-0 sm:size-6" />
-                    {attention ? (
-                      <span
-                        className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-smv-gold-bright ring-2 ring-smv-navy"
-                        aria-hidden="true"
-                      />
-                    ) : null}
-                  </span>
-                  <span className="relative max-w-full truncate">{item.label}</span>
+                  <NavPendingChrome compact />
+                  <NavPendingTone className="relative flex flex-col items-center gap-0.5">
+                    <span className="relative inline-flex">
+                      <Icon name={item.icon} className="size-5 shrink-0 sm:size-6" />
+                      {attention ? (
+                        <span
+                          className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-smv-gold-bright ring-2 ring-smv-navy"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                    </span>
+                    <span className="max-w-full truncate">{item.label}</span>
+                  </NavPendingTone>
                 </Link>
               </li>
             );
@@ -241,14 +275,16 @@ function AdminSideNavGroup({
               <li key={item.href}>
                 <Link
                   href={item.href}
+                  prefetch={false}
                   {...(active ? { "aria-current": "page" as const } : {})}
-                  className={`flex min-h-10 items-center rounded-lg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold ${
+                  className={`relative flex min-h-10 items-center rounded-lg px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold ${
                     active
                       ? "bg-smv-gold/15 font-medium text-smv-gold-bright ring-1 ring-smv-gold/35"
                       : "font-normal text-white/55 hover:bg-white/8 hover:text-smv-cream"
                   }`}
                 >
-                  {item.label}
+                  <NavPendingChrome compact />
+                  <NavPendingTone>{item.label}</NavPendingTone>
                 </Link>
               </li>
             );
@@ -266,7 +302,7 @@ function SideNavLink({ item, pathname }: { item: NavItem; pathname: string | nul
     <li>
       <Link
         href={item.href}
-        prefetch={navLinkPrefetch(item)}
+        prefetch={navLinkPrefetch(item.href)}
         {...(active ? { "aria-current": "page" as const } : {})}
         aria-label={attention ? `${item.label} — ação pendente` : undefined}
         className={`relative flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold ${
@@ -277,17 +313,21 @@ function SideNavLink({ item, pathname }: { item: NavItem; pathname: string | nul
               : "text-white/65 hover:bg-white/8 hover:text-smv-cream"
         }`}
       >
-        <NavPendingHint />
-        <span className="relative">
-          <Icon name={item.icon} />
-          {attention ? (
-            <span
-              className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-smv-gold-bright ring-2 ring-smv-navy"
-              aria-hidden="true"
-            />
-          ) : null}
-        </span>
-        <span className="relative">{item.label}</span>
+        <NavPendingChrome />
+        <NavPendingTone>
+          <span className="inline-flex items-center gap-3">
+            <span className="relative">
+              <Icon name={item.icon} />
+              {attention ? (
+                <span
+                  className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-smv-gold-bright ring-2 ring-smv-navy"
+                  aria-hidden="true"
+                />
+              ) : null}
+            </span>
+            {item.label}
+          </span>
+        </NavPendingTone>
       </Link>
     </li>
   );
