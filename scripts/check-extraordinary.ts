@@ -551,6 +551,30 @@ async function scenario(
   check("não terminal fora de Anteriores", !terminalIds.has(afterFinishedOverlap.sessionId));
   check("FINISHED fora de Próximas", !nonTerminalIds.has(finishedSlot.sessionId));
 
+  const grouped = await mods.queries.listSessions(group.id, now);
+  check(
+    "listSessions Próximas: sem FINISHED/CANCELLED",
+    grouped.upcoming.every((session) => session.status !== "FINISHED" && session.status !== "CANCELLED"),
+  );
+  check(
+    "listSessions Anteriores: só FINISHED/CANCELLED",
+    grouped.recent.every((session) => session.status === "FINISHED" || session.status === "CANCELLED"),
+  );
+  check(
+    "listSessions Próximas ordenadas por startsAt asc",
+    grouped.upcoming.every(
+      (session, index) =>
+        index === 0 || grouped.upcoming[index - 1]!.startsAt.getTime() <= session.startsAt.getTime(),
+    ),
+  );
+  check(
+    "listSessions Anteriores ordenadas por startsAt desc",
+    grouped.recent.every(
+      (session, index) =>
+        index === 0 || grouped.recent[index - 1]!.startsAt.getTime() >= session.startsAt.getTime(),
+    ),
+  );
+
   await expectRejected(
     "confirmação bloqueada após cancelamento",
     () => mods.sessions.respondToSession(monthlyViewer, created.sessionId, "CONFIRM"),

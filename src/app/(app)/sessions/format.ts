@@ -4,6 +4,29 @@ export function extraordinaryLabel(origin: "AUTOMATIC" | "EXTRAORDINARY"): strin
   return origin === "EXTRAORDINARY" ? "Extraordinária" : null;
 }
 
+type PhaseLabelSession = {
+  status: string;
+  endsAt: Date;
+  registrationOpensAt: Date;
+  priorityDeadlineAt: Date;
+  priorityClosedAt: Date | null;
+};
+
+/**
+ * Rótulo de fase para listagens (somente exibição).
+ * "Encerrada" = status FINISHED; após endsAt sem FINISHED → "Aguardando encerramento".
+ * Não altera sessionPhase / regras de ciclo de vida.
+ */
+export function sessionListPhaseLabel(session: PhaseLabelSession, now: Date): string {
+  if (session.status === "CANCELLED") return "Cancelada";
+  if (session.status === "FINISHED") return "Encerrada";
+  if (now >= session.endsAt) return "Aguardando encerramento";
+  if (now < session.registrationOpensAt) return "Agendada";
+  const priorityOpen =
+    session.priorityClosedAt == null && now < session.priorityDeadlineAt;
+  return priorityOpen ? "Prioridade mensalistas" : "Lista aberta";
+}
+
 export function formatDateTime(instant: Date, timeZone: string): string {
   return new Intl.DateTimeFormat("pt-BR", {
     weekday: "short",
@@ -30,7 +53,12 @@ export function formatTime(instant: Date, timeZone: string): string {
 
 export function phaseDescription(
   phase: SessionPhase,
-  session: { registrationOpensAt: Date; priorityDeadlineAt: Date; cancelReason: string | null },
+  session: {
+    status?: string;
+    registrationOpensAt: Date;
+    priorityDeadlineAt: Date;
+    cancelReason: string | null;
+  },
   timeZone: string,
 ): string {
   switch (phase) {
@@ -41,7 +69,7 @@ export function phaseDescription(
     case "GENERAL":
       return "Lista aberta para todos, por ordem de confirmação.";
     case "CLOSED":
-      return "Sessão encerrada.";
+      return session.status === "FINISHED" ? "Sessão encerrada." : "Aguardando encerramento.";
     case "CANCELLED":
       return `Sessão cancelada${session.cancelReason ? `: ${session.cancelReason}` : "."}`;
   }

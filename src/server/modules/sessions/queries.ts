@@ -130,19 +130,28 @@ export async function getSessionBoard(groupId: string, sessionId: string, now = 
   return session ? buildBoard(session, now) : null;
 }
 
+/**
+ * Admin Sessões: Próximas = não terminais; Anteriores = FINISHED/CANCELLED
+ * (independente de startsAt/endsAt).
+ */
 export async function listSessions(groupId: string, now = new Date()) {
+  void now;
+  const listSelect = {
+    ...SESSION_SELECT,
+    _count: { select: { registrations: { where: { status: "PARTICIPANT" as const } } } },
+  };
   const [upcoming, recent] = await Promise.all([
     db.gameSession.findMany({
-      where: { groupId, status: { not: "CANCELLED" }, endsAt: { gt: now } },
+      where: { groupId, status: { notIn: ["FINISHED", "CANCELLED"] } },
       orderBy: { startsAt: "asc" },
-      take: 10,
-      select: { ...SESSION_SELECT, _count: { select: { registrations: { where: { status: "PARTICIPANT" } } } } },
+      take: 50,
+      select: listSelect,
     }),
     db.gameSession.findMany({
-      where: { groupId, OR: [{ endsAt: { lte: now } }, { status: "CANCELLED" }] },
+      where: { groupId, status: { in: ["FINISHED", "CANCELLED"] } },
       orderBy: { startsAt: "desc" },
-      take: 10,
-      select: { ...SESSION_SELECT, _count: { select: { registrations: { where: { status: "PARTICIPANT" } } } } },
+      take: 50,
+      select: listSelect,
     }),
   ]);
   return { upcoming, recent };

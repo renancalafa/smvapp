@@ -10,20 +10,12 @@ import {
 import { shellBackLink, shellMuted, shellSectionLabel } from "@/lib/ui/shell-text";
 import { requireAdmin } from "@/server/auth/dal";
 import { db } from "@/server/db";
-import { listSessions, sessionPhase } from "@/server/modules/sessions/queries";
+import { listSessions } from "@/server/modules/sessions/queries";
 import { syncSessionsForRead } from "@/server/modules/sessions/sync";
-import { formatDateTime } from "../../sessions/format";
+import { formatDateTime, sessionListPhaseLabel } from "../../sessions/format";
 import { CreateExtraordinaryForm } from "./create-extraordinary-form";
 
 export const metadata: Metadata = { title: "Sessões" };
-
-const PHASE_LABEL = {
-  SCHEDULED: "Agendada",
-  PRIORITY: "Prioridade mensalistas",
-  GENERAL: "Lista aberta",
-  CLOSED: "Encerrada",
-  CANCELLED: "Cancelada",
-} as const;
 
 export default async function AdminSessionsPage() {
   const viewer = await requireAdmin();
@@ -52,7 +44,7 @@ export default async function AdminSessionsPage() {
                   {formatDateTime(session.startsAt, timeZone)}
                 </p>
                 <p className={darkMuted}>
-                  {PHASE_LABEL[sessionPhase(session, now)]}
+                  {sessionListPhaseLabel(session, now)}
                   {session.origin === "EXTRAORDINARY" ? " · Extraordinária" : ""}
                   {session.venueName ? ` · ${session.venueName}` : ""}
                 </p>
