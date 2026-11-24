@@ -94,7 +94,8 @@ async function main() {
   const sessions = await import("../src/server/modules/sessions/service");
   const queries = await import("../src/server/modules/sessions/queries");
   const schedule = await import("../src/server/modules/sessions/schedule");
-  const { parseExtraordinaryForm } = await import("../src/server/modules/sessions/extraordinary-input");
+  const extraordinaryInput = await import("../src/server/modules/sessions/extraordinary-input");
+  const { maskBrDateInput, maskBrTimeInput } = await import("../src/lib/br-datetime-mask");
   const { UserFacingError } = await import("../src/server/errors");
 
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
@@ -108,7 +109,9 @@ async function main() {
               sessions,
               queries,
               schedule,
-              parseExtraordinaryForm,
+              parseExtraordinaryForm: extraordinaryInput.parseExtraordinaryForm,
+              maskBrDateInput,
+              maskBrTimeInput,
               UserFacingError,
             });
             throw new Rollback();
@@ -144,6 +147,8 @@ async function scenario(
     queries: typeof import("../src/server/modules/sessions/queries");
     schedule: typeof import("../src/server/modules/sessions/schedule");
     parseExtraordinaryForm: typeof import("../src/server/modules/sessions/extraordinary-input").parseExtraordinaryForm;
+    maskBrDateInput: typeof import("../src/lib/br-datetime-mask").maskBrDateInput;
+    maskBrTimeInput: typeof import("../src/lib/br-datetime-mask").maskBrTimeInput;
     UserFacingError: typeof import("../src/server/errors").UserFacingError;
   },
 ) {
@@ -186,6 +191,13 @@ async function scenario(
   const monthlyViewer = viewerOf(group, monthly);
   const dailyViewer = viewerOf(group, daily);
 
+  check("máscara data: só dígitos → dd/mm/aaaa", mods.maskBrDateInput("24112026") === "24/11/2026");
+  check("máscara data: truncar além de 8 dígitos", mods.maskBrDateInput("2411202699") === "24/11/2026");
+  check("máscara data: colar com lixo", mods.maskBrDateInput("24/11/2026abc") === "24/11/2026");
+  check("máscara hora: 4 dígitos → HH:mm", mods.maskBrTimeInput("2030") === "20:30");
+  check("máscara hora: truncar", mods.maskBrTimeInput("203099") === "20:30");
+  check("máscara hora: parcial", mods.maskBrTimeInput("2") === "2");
+
   // --- parse inválido ---
   const badParse = mods.parseExtraordinaryForm(
     {
@@ -203,6 +215,49 @@ async function scenario(
     group.timezone,
   );
   check("parse rejeita data civil inválida", !badParse.ok);
+
+  const brParse = mods.parseExtraordinaryForm(
+    {
+      date: "24/11/2026",
+      startTime: "20:00",
+      endTime: "21:30",
+      venueName: "Treino",
+      maxPlayers: "20",
+      registrationMode: "immediate",
+      registrationDate: "",
+      registrationTime: "",
+      priorityDate: "24/11/2026",
+      priorityTime: "15:00",
+    },
+    group.timezone,
+  );
+  check("parse aceita data brasileira dd/MM/yyyy", brParse.ok);
+  if (brParse.ok) {
+    const startsHour = new Intl.DateTimeFormat("en-GB", {
+      timeZone: group.timezone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(brParse.input.startsAt);
+    check("parse BR 20:00 grava 20:00 no fuso do grupo", startsHour === "20:00", startsHour);
+  }
+
+  const isoStillOk = mods.parseExtraordinaryForm(
+    {
+      date: "2026-11-24",
+      startTime: "20:00",
+      endTime: "21:30",
+      venueName: "Treino",
+      maxPlayers: "20",
+      registrationMode: "immediate",
+      registrationDate: "",
+      registrationTime: "",
+      priorityDate: "2026-11-24",
+      priorityTime: "15:00",
+    },
+    group.timezone,
+  );
+  check("parse ainda aceita ISO YYYY-MM-DD", isoStillOk.ok);
 
   const endsBeforeStarts = mods.parseExtraordinaryForm(
     {
@@ -388,19 +443,113 @@ async function scenario(
     nextAfterCancel?.session.id !== created.sessionId,
   );
 
-  const listed = await mods.queries.listSessions(group.id, now);
+  const listedAfterCancel = await mods.queries.listSessions(group.id, now);
   check(
     "cancelada fora de upcoming",
-    !listed.upcoming.some((session) => session.id === created.sessionId),
+    !listedAfterCancel.upcoming.some((session) => session.id === created.sessionId),
   );
-  const cancelledListed = await tx.gameSession.findFirst({
-    where: { id: created.sessionId, status: "CANCELLED" },
-    select: { id: true },
-  });
   check(
-    "cancelada aparece em recent",
-    listed.recent.some((session) => session.id === created.sessionId) || cancelledListed !== null,
+    "cancelada é terminal (Anteriores)",
+    (
+      await tx.gameSession.count({
+        where: { id: created.sessionId, status: "CANCELLED" },
+      })
+    ) === 1,
   );
+
+  // CANCELLED não bloqueia novo overlap no mesmo horário.
+  const afterCancelOverlap = await mods.extraordinary.createExtraordinarySession(adminViewer, {
+    scheduledFor: far,
+    startsAt: startA,
+    endsAt: endA,
+    venueName: "Treino no lugar da cancelada",
+    maxPlayers: capacity,
+    registrationOpensAt: now,
+    priorityDeadlineAt: now,
+  });
+  check("overlap com CANCELLED é permitido", Boolean(afterCancelOverlap.sessionId));
+  await mods.extraordinary.cancelExtraordinarySession(
+    adminViewer,
+    afterCancelOverlap.sessionId,
+    "limpa slot do teste",
+  );
+
+  // FINISHED também não bloqueia.
+  const finishedSlot = await mods.extraordinary.createExtraordinarySession(adminViewer, {
+    scheduledFor: far,
+    startsAt: startA,
+    endsAt: endA,
+    venueName: "Treino a finalizar",
+    maxPlayers: capacity,
+    registrationOpensAt: now,
+    priorityDeadlineAt: now,
+  });
+  await tx.gameSession.update({
+    where: { id: finishedSlot.sessionId },
+    data: { status: "FINISHED", finishedAt: now },
+  });
+  const afterFinishedOverlap = await mods.extraordinary.createExtraordinarySession(adminViewer, {
+    scheduledFor: far,
+    startsAt: zonedInstant(far, 20 * 60 + 15, group.timezone),
+    endsAt: zonedInstant(far, 21 * 60 + 45, group.timezone),
+    venueName: "Treino após FINISHED",
+    maxPlayers: capacity,
+    registrationOpensAt: now,
+    priorityDeadlineAt: now,
+  });
+  check("overlap com FINISHED é permitido", Boolean(afterFinishedOverlap.sessionId));
+
+  // Sessão ativa (não terminal) continua bloqueando.
+  await expectRejected(
+    "overlap com sessão ativa continua rejeitado",
+    () =>
+      mods.extraordinary.createExtraordinarySession(adminViewer, {
+        scheduledFor: far,
+        startsAt: startA,
+        endsAt: endA,
+        venueName: "Treino conflito ativo",
+        maxPlayers: capacity,
+        registrationOpensAt: now,
+        priorityDeadlineAt: now,
+      }),
+    "já existe",
+  );
+
+  // Agrupamento Admin: Próximas = não terminais; Anteriores = FINISHED/CANCELLED (sem olhar datas).
+  // Simula OPEN já encerrada no relógio (endsAt no passado) via update — status continua não terminal.
+  await tx.gameSession.update({
+    where: { id: afterFinishedOverlap.sessionId },
+    data: {
+      startsAt: new Date(now.getTime() - 3 * 60 * 60_000),
+      endsAt: new Date(now.getTime() - 60 * 60_000),
+    },
+  });
+
+  // Conjuntos lógicos completos (sem take) — fonte da verdade do agrupamento.
+  const nonTerminalIds = new Set(
+    (
+      await tx.gameSession.findMany({
+        where: { groupId: group.id, status: { notIn: ["FINISHED", "CANCELLED"] } },
+        select: { id: true },
+      })
+    ).map((session) => session.id),
+  );
+  const terminalIds = new Set(
+    (
+      await tx.gameSession.findMany({
+        where: { groupId: group.id, status: { in: ["FINISHED", "CANCELLED"] } },
+        select: { id: true },
+      })
+    ).map((session) => session.id),
+  );
+  check(
+    "Próximas: OPEN com endsAt passado entra (não terminal)",
+    nonTerminalIds.has(afterFinishedOverlap.sessionId),
+  );
+  check("Anteriores: FINISHED futuro entra", terminalIds.has(finishedSlot.sessionId));
+  check("Anteriores: CANCELLED entra", terminalIds.has(created.sessionId));
+  check("não terminal fora de Anteriores", !terminalIds.has(afterFinishedOverlap.sessionId));
+  check("FINISHED fora de Próximas", !nonTerminalIds.has(finishedSlot.sessionId));
 
   await expectRejected(
     "confirmação bloqueada após cancelamento",

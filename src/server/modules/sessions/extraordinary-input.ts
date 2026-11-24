@@ -14,12 +14,7 @@ export type CreateExtraordinaryInput = {
   priorityDeadlineAt: Date;
 };
 
-export function parseCivilDate(raw: string): CivilDate | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
+function civilDateFromParts(year: number, month: number, day: number): CivilDate | null {
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
   const probe = new Date(Date.UTC(year, month - 1, day));
@@ -29,7 +24,27 @@ export function parseCivilDate(raw: string): CivilDate | null {
   return { year, month, day };
 }
 
-/** HH:MM → minutos desde meia-noite (0–1439). */
+/**
+ * Aceita ISO `YYYY-MM-DD` (legado/programático) ou brasileiro `dd/MM/yyyy`.
+ * Não usa `Date.parse` / fuso do processo.
+ */
+export function parseCivilDate(raw: string): CivilDate | null {
+  const trimmed = raw.trim();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (iso) return civilDateFromParts(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  const br = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(trimmed);
+  if (br) return civilDateFromParts(Number(br[3]), Number(br[2]), Number(br[1]));
+  return null;
+}
+
+/** Formato de exibição/entrada do formulário: dd/MM/yyyy. */
+export function formatCivilDateBr(date: CivilDate): string {
+  const dd = String(date.day).padStart(2, "0");
+  const mm = String(date.month).padStart(2, "0");
+  return `${dd}/${mm}/${date.year}`;
+}
+
+/** HH:mm (1–2 dígitos na hora) → minutos desde meia-noite (0–1439). */
 export function parseMinuteOfDay(raw: string): number | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
   if (!match) return null;
@@ -52,6 +67,22 @@ export type ExtraordinaryFormValues = {
   priorityDate: string;
   priorityTime: string;
 };
+
+/** Mensagem amigável para campos de data/hora do formulário extraordinário. */
+export function validateExtraordinaryDateTimeFields(values: ExtraordinaryFormValues): string | null {
+  if (!parseCivilDate(values.date)) return "Informe uma data válida (dd/mm/aaaa).";
+  if (parseMinuteOfDay(values.startTime) === null) return "Informe o horário de início (HH:mm).";
+  if (parseMinuteOfDay(values.endTime) === null) return "Informe o horário de término (HH:mm).";
+  if (values.registrationMode === "scheduled") {
+    if (!parseCivilDate(values.registrationDate) || parseMinuteOfDay(values.registrationTime) === null) {
+      return "Informe data e hora válidas de abertura da lista.";
+    }
+  }
+  if (!parseCivilDate(values.priorityDate) || parseMinuteOfDay(values.priorityTime) === null) {
+    return "Informe data e hora válidas do prazo dos mensalistas.";
+  }
+  return null;
+}
 
 export function readExtraordinaryFormValues(formData: FormData): ExtraordinaryFormValues {
   const text = (name: string) => String(formData.get(name) ?? "");
@@ -82,13 +113,12 @@ export function parseExtraordinaryForm(
   timeZone: string,
   now = new Date(),
 ): ParseExtraordinaryResult {
-  const scheduledFor = parseCivilDate(values.date);
-  if (!scheduledFor) return { ok: false, error: "Informe uma data válida." };
+  const fieldError = validateExtraordinaryDateTimeFields(values);
+  if (fieldError) return { ok: false, error: fieldError };
 
-  const startMinute = parseMinuteOfDay(values.startTime);
-  if (startMinute === null) return { ok: false, error: "Informe o horário de início (HH:MM)." };
-  const endMinuteRaw = parseMinuteOfDay(values.endTime);
-  if (endMinuteRaw === null) return { ok: false, error: "Informe o horário de término (HH:MM)." };
+  const scheduledFor = parseCivilDate(values.date)!;
+  const startMinute = parseMinuteOfDay(values.startTime)!;
+  const endMinuteRaw = parseMinuteOfDay(values.endTime)!;
   const endMinute = endMinuteRaw > startMinute ? endMinuteRaw : endMinuteRaw + 1440;
 
   const startsAt = zonedInstant(scheduledFor, startMinute, timeZone);

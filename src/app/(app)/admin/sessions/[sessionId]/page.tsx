@@ -161,10 +161,15 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
 
       {board.phase !== "CANCELLED" && (
         <>
-          <Link href="/live" className={`${darkLinkCard} ring-1 ring-smv-gold/30`}>
+          <Link
+            href={`/admin/sessions/${session.id}/live`}
+            className={`${darkLinkCard} ring-1 ring-smv-gold/30`}
+          >
             <span>
-              <span className="block font-medium text-white">Ao Vivo</span>
-              <span className={`block ${darkMuted}`}>Partidas, cronômetro, placar e Rei da Mesa</span>
+              <span className="block font-medium text-white">Operar partidas</span>
+              <span className={`block ${darkMuted}`}>
+                Cronômetro, placar e Rei da Mesa desta sessão (também antes do horário marcado)
+              </span>
             </span>
             <span aria-hidden="true" className="text-smv-gold-bright">
               ›

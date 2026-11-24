@@ -88,10 +88,12 @@ export async function createExtraordinarySession(
         );
       }
 
+      // Só sessões ativas bloqueiam o horário. FINISHED/CANCELLED são terminais e
+      // não entram no conflito (não há EXCLUDE no banco — só esta checagem + FOR UPDATE do Group).
       const conflicts = await tx.gameSession.findMany({
         where: {
           groupId: viewer.group.id,
-          status: { not: "CANCELLED" },
+          status: { notIn: ["CANCELLED", "FINISHED"] },
           startsAt: { lt: input.endsAt },
           endsAt: { gt: input.startsAt },
         },
