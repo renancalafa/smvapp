@@ -1,6 +1,10 @@
 import "server-only";
 import { matchClockHasStarted } from "@/domain/match/kickoff";
 import {
+  clearAttendanceFields,
+  presentAttendanceFields,
+} from "@/domain/sessions/attendance";
+import {
   allocate,
   countMonthlyExplicitAbsences,
   type AllocationPhase,
@@ -32,6 +36,9 @@ export const LOCKED_SESSION_SELECT = {
   overflowMode: true,
   openedAt: true,
   priorityClosedAt: true,
+  finishedAt: true,
+  muralOpenedAt: true,
+  muralClosesAt: true,
   group: { select: { timezone: true } },
 } satisfies Prisma.GameSessionSelect;
 
@@ -279,10 +286,10 @@ export async function rebalanceLockedSession(
   const demotedUserIds: string[] = [];
   for (const id of demote) {
     const previous = byId.get(id);
-    // Preserva queuedAt/queueSortAt; limpa promotedAt ao voltar à espera (posição FIFO original).
+    // Preserva queuedAt/queueSortAt; limpa promotedAt e presença ao voltar à espera.
     await tx.sessionRegistration.update({
       where: { id },
-      data: { status: "WAITLISTED", promotedAt: null },
+      data: { status: "WAITLISTED", promotedAt: null, ...clearAttendanceFields() },
     });
     if (previous?.member.userId) demotedUserIds.push(previous.member.userId);
     await writeAuditLog(tx, {
@@ -297,7 +304,7 @@ export async function rebalanceLockedSession(
         promotedAt: previous?.promotedAt?.toISOString() ?? null,
         queueSortAt: previous?.queueSortAt?.toISOString() ?? previous?.queuedAt?.toISOString() ?? null,
       },
-      after: { status: "WAITLISTED", promotedAt: null },
+      after: { status: "WAITLISTED", promotedAt: null, attendance: null },
       metadata: { capacity: effectiveCapacity(session) },
     });
   }
@@ -315,9 +322,12 @@ export async function rebalanceLockedSession(
 
   for (const id of promote) {
     const direct = directIds.has(id);
+    const attendance = presentAttendanceFields(now, null);
     await tx.sessionRegistration.update({
       where: { id },
-      data: direct ? { status: "PARTICIPANT" } : { status: "PARTICIPANT", promotedAt: now },
+      data: direct
+        ? { status: "PARTICIPANT", ...attendance }
+        : { status: "PARTICIPANT", promotedAt: now, ...attendance },
     });
     if (direct) continue;
 
@@ -329,7 +339,7 @@ export async function rebalanceLockedSession(
       entityId: id,
       gameSessionId: session.id,
       before: { status: "WAITLISTED" },
-      after: { status: "PARTICIPANT", promotedAt: now.toISOString() },
+      after: { status: "PARTICIPANT", promotedAt: now.toISOString(), attendance: "PRESENT" },
     });
     await queuePromotionNotification(tx, session, {
       registrationId: id,

@@ -308,6 +308,17 @@ enum NotificationType {
   DAILY_PLAYERS_NEEDED
   SESSION_CANCELLED
   PRIORITY_REMINDER
+  MURAL_OPENED
+}
+
+enum MuralReactionKind {
+  LIKE
+  DISLIKE
+}
+
+enum MuralDeletionKind {
+  AUTHOR
+  ADMIN
 }
 
 enum DeliveryStatus {
@@ -390,6 +401,7 @@ model User {
   ratingProposalsVotingClosed    RatingChangeProposal[] @relation("RatingProposalVotingClosedBy")
   ratingProposalsFinalDecided    RatingChangeProposal[] @relation("RatingProposalFinalDecidedBy")
   memberRatingHistoryActed       MemberRatingHistory[]  @relation("MemberRatingHistoryActor")
+  muralPostsDeleted              MuralPost[]            @relation("MuralPostDeletedBy")
 }
 
 /// Sessão de login própria, referenciada por cookie HttpOnly (Secure em produção).
@@ -450,6 +462,7 @@ model Group {
   idempotentOperations      IdempotentOperation[]
   ratingChangeProposals     RatingChangeProposal[]
   memberRatingHistory       MemberRatingHistory[]
+  muralPosts                MuralPost[]
 }
 
 /// Valores padrão usados para gerar novas sessões e ciclos. Sem @default de negócio:
@@ -574,6 +587,9 @@ model GroupMember {
   ratingProposalsProposed   RatingChangeProposal[]   @relation("RatingProposalProposer")
   ratingChangeVotes         RatingChangeVote[]
   ratingHistory             MemberRatingHistory[]
+  muralPostsAuthored        MuralPost[]              @relation("MuralPostAuthor")
+  muralPostTargets          MuralPostTarget[]
+  muralReactions            MuralReaction[]
 
   @@unique([groupId, userId])
   @@index([groupId, status, modality])
@@ -644,6 +660,10 @@ model GameSession {
   finishedAt         DateTime? @db.Timestamptz(3)
   chargesGeneratedAt DateTime? @db.Timestamptz(3)
 
+  /// Mural das Lamentações: abertos uma vez no encerramento oficial; nunca reabertos/estendidos.
+  muralOpenedAt DateTime? @db.Timestamptz(3)
+  muralClosesAt DateTime? @db.Timestamptz(3)
+
   // Cancelamento
   cancelledAt       DateTime? @db.Timestamptz(3)
   cancelledByUserId String?   @db.Uuid
@@ -668,6 +688,7 @@ model GameSession {
   charges          Charge[]
   cashTransactions CashTransaction[]
   auditLogs        AuditLog[]
+  muralPosts       MuralPost[]
 
   /// PARCIAL: impede o job de recriar uma sessão automática, inclusive se cancelada.
   /// Consultar com { groupId, scheduledFor, origin: "AUTOMATIC" }.
@@ -1813,4 +1834,65 @@ model MemberRatingHistory {
   @@index([groupId, memberId, createdAt])
   @@index([memberId, attribute, createdAt])
   @@index([proposalId])
+}
+
+// ============================================================================
+// Mural das Lamentações
+// ============================================================================
+
+/// Postagem do mural de uma sessão FINISHED. Soft-delete: deletedAt != null some da UI pública.
+/// Invariantes (service): author e targets são PARTICIPANT+PRESENT da mesma sessão; body ≤500;
+/// janela de escrita: now < gameSession.muralClosesAt.
+model MuralPost {
+  id              String             @id @default(uuid(7)) @db.Uuid
+  groupId         String             @db.Uuid
+  gameSessionId   String             @db.Uuid
+  authorMemberId  String             @db.Uuid
+  body            String             @db.VarChar(500)
+  createdAt       DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime           @updatedAt @db.Timestamptz(3)
+  deletedAt       DateTime?          @db.Timestamptz(3)
+  deletedByUserId String?            @db.Uuid
+  deletionKind    MuralDeletionKind?
+  deletionReason  String?
+
+  group       Group            @relation(fields: [groupId], references: [id])
+  gameSession GameSession      @relation(fields: [gameSessionId], references: [id])
+  author      GroupMember      @relation("MuralPostAuthor", fields: [authorMemberId], references: [id], onDelete: Restrict)
+  deletedBy   User?            @relation("MuralPostDeletedBy", fields: [deletedByUserId], references: [id], onDelete: Restrict)
+  targets     MuralPostTarget[]
+  reactions   MuralReaction[]
+
+  @@index([gameSessionId, createdAt])
+  @@index([gameSessionId, deletedAt, createdAt])
+  @@index([groupId, createdAt])
+  @@index([authorMemberId])
+}
+
+model MuralPostTarget {
+  postId   String @db.Uuid
+  memberId String @db.Uuid
+
+  post   MuralPost   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  member GroupMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+
+  @@id([postId, memberId])
+  @@index([memberId])
+}
+
+/// Uma reação por membro por post (LIKE ou DISLIKE). Pode ser alterada ou removida.
+model MuralReaction {
+  id        String            @id @default(uuid(7)) @db.Uuid
+  postId    String            @db.Uuid
+  memberId  String            @db.Uuid
+  kind      MuralReactionKind
+  createdAt DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime          @updatedAt @db.Timestamptz(3)
+
+  post   MuralPost   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  member GroupMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+
+  @@unique([postId, memberId])
+  @@index([postId, kind])
+  @@index([memberId])
 }

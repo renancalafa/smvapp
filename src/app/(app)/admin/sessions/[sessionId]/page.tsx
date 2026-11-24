@@ -60,7 +60,7 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
   const kind = extraordinaryLabel(session.origin);
   const canChangeList =
     board.phase !== "CANCELLED" && board.phase !== "CLOSED" && !live?.participantsFrozen;
-  const canMarkAttendance = board.phase !== "CANCELLED" && now >= session.startsAt;
+  const canMarkAttendance = session.status !== "FINISHED" && session.status !== "CANCELLED";
   const canCancelExtraordinary =
     session.origin === "EXTRAORDINARY" &&
     board.phase !== "CANCELLED" &&
@@ -153,8 +153,8 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
           })()}
         {canMarkAttendance && (
           <p className={`mt-1 ${shellSubtext}`}>
-            Presença real: {presentCount} de {board.participants.length} marcados como presentes. Confirmar presença não é
-            o mesmo que estar presente.
+            Confirmados entram como presentes ({presentCount} de {board.participants.length}). Use P/F só para corrigir
+            ausências — após encerrar a sessão, a presença fica bloqueada.
           </p>
         )}
       </div>

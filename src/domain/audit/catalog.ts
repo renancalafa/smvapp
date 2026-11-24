@@ -109,6 +109,12 @@ const ADMIN_ACTIONS = new Set([
   "DEV_RESET_MATCHES",
   "DEV_RESET_DRAW_AND_MATCHES",
   "PUSH_TEST_SENT",
+  "MURAL_POST_CREATED",
+  "MURAL_POST_UPDATED",
+  "MURAL_POST_DELETED",
+  "MURAL_POST_ADMIN_REMOVED",
+  "MURAL_REACTION_SET",
+  "MURAL_REACTION_CLEARED",
 ]);
 
 const AUTH_ACTIONS = new Set(["PASSWORD_CHANGED", "USER_PROFILE_UPDATED", "AUTHZ_DENIED"]);
@@ -170,6 +176,7 @@ export function categorizeAuditAction(action: string): AuditCategory {
   ) {
     return "FINANCE";
   }
+  if (action.startsWith("MURAL_")) return "ADMIN";
   if (action.startsWith("MEMBER_") || action.startsWith("SESSION_")) return "ADMIN";
   return "OTHER";
 }

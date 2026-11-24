@@ -29,17 +29,19 @@ check(
     !isNavHrefActive("/panela/other", "/panela/01a1e9e7-cb5e-7483-b9a6-e10802edbaca"),
 );
 check(
-  "mais ativo em admin, conta e níveis",
+  "mais ativo em admin, conta, níveis e mural",
   isMaisNavActive("/admin") &&
     isMaisNavActive("/admin/players") &&
     isMaisNavActive("/account") &&
     isMaisNavActive("/niveis") &&
+    isMaisNavActive("/mural") &&
     !isMaisNavActive("/") &&
     !isMaisNavActive("/stats") &&
     !isMaisNavActive("/historico") &&
     !isMaisNavActive("/rodada") &&
     !isMaisNavActive("/panela/abc"),
 );
+check("mais ativo no path /mural/", isMaisNavActive("/mural/abc"));
 check(
   "panela imediatamente após início na ordem desktop/mobile",
   (() => {

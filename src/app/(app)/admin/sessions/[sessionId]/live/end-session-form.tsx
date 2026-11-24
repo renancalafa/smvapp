@@ -76,8 +76,8 @@ export function EndSessionForm({ sessionId }: { sessionId: string }) {
                 Encerrar sessão?
               </p>
               <p className={`mt-2 ${darkMuted}`}>
-                Tem certeza de que deseja encerrar esta pelada? A sessão será finalizada e os resultados ficarão
-                disponíveis no Histórico.
+                Confira as ausências antes de encerrar. Após o encerramento, a presença dos jogadores não poderá mais
+                ser alterada.
               </p>
             </div>
             <div className="grid grid-cols-2 gap-2">

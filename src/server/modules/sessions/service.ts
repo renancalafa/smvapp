@@ -1,5 +1,9 @@
 import "server-only";
 import { isAwaitingKickoff, matchClockHasStarted } from "@/domain/match/kickoff";
+import {
+  clearAttendanceFields,
+  presentAttendanceFields,
+} from "@/domain/sessions/attendance";
 import type { AttendanceStatus, Prisma, PriorityTier, RegistrationStatus } from "@/generated/prisma/client";
 import { suppressPriorityReminderForUser } from "@/server/modules/sessions/priority-reminder";
 import { writeAuditLog } from "@/server/audit";
@@ -11,6 +15,7 @@ import {
   generateDailyFeeChargesInTx,
   reconcileDailyFeeChargeForAttendanceInTx,
 } from "@/server/modules/finance/daily-charges";
+import { openMuralForFinishedSession } from "@/server/modules/mural/open";
 import {
   advanceLockedSession,
   allocationPhase,
@@ -158,6 +163,7 @@ async function confirmMemberLocked(
     manualOverrideAt: null,
     manualOverrideByUserId: null,
     manualOverrideReason: null,
+    ...clearAttendanceFields(),
   };
   const registration = existing
     ? await tx.sessionRegistration.update({ where: { id: existing.id }, data: fields, select: { id: true } })
@@ -184,7 +190,13 @@ async function confirmMemberLocked(
     entityId: registration.id,
     gameSessionId: session.id,
     before: snapshot(existing),
-    after: { status, priorityTier, queuedAt: now.toISOString(), source: input.source },
+    after: {
+      status,
+      priorityTier,
+      queuedAt: now.toISOString(),
+      source: input.source,
+      ...(status === "PARTICIPANT" ? { attendance: "PRESENT" as const } : {}),
+    },
     reason: input.reason ?? undefined,
     metadata:
       input.auditAction === "REGISTRATION_ADMIN_CONFIRMED_ON_BEHALF"
@@ -260,7 +272,13 @@ export async function respondToSession(
       const wasParticipant = existing.status === "PARTICIPANT";
       await tx.sessionRegistration.update({
         where: { id: existing.id },
-        data: { status: "WITHDRAWN", withdrawnAt: now, respondedAt: now, source: "SELF" },
+        data: {
+          status: "WITHDRAWN",
+          withdrawnAt: now,
+          respondedAt: now,
+          source: "SELF",
+          ...clearAttendanceFields(),
+        },
       });
       await writeAuditLog(tx, {
         groupId: viewer.group.id,
@@ -270,7 +288,7 @@ export async function respondToSession(
         entityId: existing.id,
         gameSessionId: session.id,
         before: snapshot(existing),
-        after: { status: "WITHDRAWN", withdrawnAt: now.toISOString() },
+        after: { status: "WITHDRAWN", withdrawnAt: now.toISOString(), attendance: null },
       });
       if (wasParticipant) {
         const { revokeActiveSessionScoutsForUsers } = await import("@/server/modules/scouts/service");
@@ -411,6 +429,7 @@ async function removeLocked(
       manualOverrideAt: now,
       manualOverrideByUserId: input.actorUserId,
       manualOverrideReason: input.reason,
+      ...clearAttendanceFields(),
     },
   });
   await writeAuditLog(tx, {
@@ -421,7 +440,7 @@ async function removeLocked(
     entityId: registration.id,
     gameSessionId: session.id,
     before: snapshot(registration),
-    after: { status: "REMOVED" },
+    after: { status: "REMOVED", attendance: null },
     reason: input.reason,
   });
   if (wasParticipant) {
@@ -508,6 +527,7 @@ export async function adminIncludeMember(
       manualOverrideAt: now,
       manualOverrideByUserId: viewer.user.id,
       manualOverrideReason: input.reason,
+      ...presentAttendanceFields(now, viewer.user.id),
     };
     const registration = existing
       ? await tx.sessionRegistration.update({ where: { id: existing.id }, data: fields, select: { id: true } })
@@ -523,7 +543,12 @@ export async function adminIncludeMember(
       entityId: registration.id,
       gameSessionId: session.id,
       before: snapshot(existing),
-      after: { status: "PARTICIPANT", priorityTier, queueSortAt: fields.queueSortAt.toISOString() },
+      after: {
+        status: "PARTICIPANT",
+        priorityTier,
+        queueSortAt: fields.queueSortAt.toISOString(),
+        attendance: "PRESENT",
+      },
       reason: input.reason,
       metadata: input.replaceRegistrationId ? { replacedRegistrationId: input.replaceRegistrationId } : undefined,
     });
@@ -579,6 +604,7 @@ export async function adminPromoteRegistration(
         manualOverrideAt: now,
         manualOverrideByUserId: viewer.user.id,
         manualOverrideReason: reason,
+        ...presentAttendanceFields(now, viewer.user.id),
       },
     });
     await writeAuditLog(tx, {
@@ -589,7 +615,7 @@ export async function adminPromoteRegistration(
       entityId: registration.id,
       gameSessionId: session.id,
       before: snapshot(registration),
-      after: { status: "PARTICIPANT", promotedAt: now.toISOString() },
+      after: { status: "PARTICIPANT", promotedAt: now.toISOString(), attendance: "PRESENT" },
       reason,
     });
     await queuePromotionNotification(tx, session, {
@@ -601,7 +627,11 @@ export async function adminPromoteRegistration(
   });
 }
 
-/** Presença real (PRESENT/ABSENT), independente da confirmação; só depois do início. */
+/**
+ * Correção admin de presença (PRESENT/ABSENT) enquanto a sessão não está
+ * FINISHED/CANCELLED. Confirmados já entram PRESENT; o Admin só intervém em ausências.
+ * Após encerrar, a presença é imutável (reconcile financeiro pós-FINISHED não altera attendance).
+ */
 export async function markAttendance(
   viewer: Viewer,
   sessionId: string,
@@ -610,7 +640,9 @@ export async function markAttendance(
 ): Promise<void> {
   await withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
     if (session.status === "CANCELLED") throw new UserFacingError("Esta sessão foi cancelada.");
-    if (now < session.startsAt) throw new UserFacingError("A presença real só é marcada a partir do início da sessão.");
+    if (session.status === "FINISHED") {
+      throw new UserFacingError("A presença não pode mais ser alterada após o encerramento da sessão.");
+    }
     const registration = await tx.sessionRegistration.findFirst({
       where: { id: registrationId, gameSessionId: session.id },
       select: { id: true, status: true, attendance: true },
@@ -656,8 +688,13 @@ export async function endGameSession(viewer: Viewer, sessionId: string): Promise
     if (session.status === "FINISHED") {
       const row = await tx.gameSession.findUniqueOrThrow({
         where: { id: session.id },
-        select: { finishedAt: true, chargesGeneratedAt: true },
+        select: { finishedAt: true, chargesGeneratedAt: true, muralOpenedAt: true, muralClosesAt: true },
       });
+      const finishedAt = row.finishedAt ?? now;
+      session.finishedAt = finishedAt;
+      session.muralOpenedAt = row.muralOpenedAt;
+      session.muralClosesAt = row.muralClosesAt;
+      await openMuralForFinishedSession(tx, session, finishedAt);
       if (!row.chargesGeneratedAt) {
         await generateDailyFeeChargesInTx(tx, {
           groupId: viewer.group.id,
@@ -665,7 +702,7 @@ export async function endGameSession(viewer: Viewer, sessionId: string): Promise
           actorUserId: viewer.user.id,
         });
       }
-      return { finishedAt: row.finishedAt ?? now, alreadyFinished: true };
+      return { finishedAt, alreadyFinished: true };
     }
 
     const openMatches = await tx.match.findMany({
@@ -709,10 +746,13 @@ export async function endGameSession(viewer: Viewer, sessionId: string): Promise
       await tx.match.delete({ where: { id: match.id } });
     }
 
+    const previousStatus = session.status;
     await tx.gameSession.update({
       where: { id: session.id },
       data: { status: "FINISHED", finishedAt: now },
     });
+    session.status = "FINISHED";
+    session.finishedAt = now;
     await writeAuditLog(tx, {
       groupId: viewer.group.id,
       actorUserId: viewer.user.id,
@@ -720,9 +760,10 @@ export async function endGameSession(viewer: Viewer, sessionId: string): Promise
       entityType: "GameSession",
       entityId: session.id,
       gameSessionId: session.id,
-      before: { status: session.status },
+      before: { status: previousStatus },
       after: { status: "FINISHED", finishedAt: now.toISOString() },
     });
+    await openMuralForFinishedSession(tx, session, now);
     await generateDailyFeeChargesInTx(tx, {
       groupId: viewer.group.id,
       sessionId: session.id,

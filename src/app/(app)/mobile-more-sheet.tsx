@@ -188,6 +188,19 @@ export function MobileMoreSheet({
             </li>
           ) : null}
           <li>
+            <Link
+              href="/mural"
+              prefetch={false}
+              className={itemClass}
+              onClick={onClose}
+              {...(pathname === "/mural" || pathname.startsWith("/mural/")
+                ? { "aria-current": "page" as const }
+                : {})}
+            >
+              Mural
+            </Link>
+          </li>
+          <li>
             <Link href="/financeiro" prefetch={false} className={itemClass} onClick={onClose}>
               Financeiro
             </Link>

@@ -25,6 +25,7 @@ export type NavIcon =
   | "admin"
   | "account"
   | "finance"
+  | "mural"
   | "more";
 export type NavItem = {
   href: string;
@@ -47,6 +48,8 @@ const ICON_PATHS: Record<NavIcon, string> = {
   admin: "M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6zm0 6v4m0 3h.01",
   account: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0",
   finance: "M12 3v18M7 8h8a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h8",
+  // Speech bubble — mural das lamentações.
+  mural: "M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-4 4v-4H6a2 2 0 0 1-2-2z",
   more: "M5 12h.01M12 12h.01M19 12h.01",
 };
 

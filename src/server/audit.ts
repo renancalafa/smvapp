@@ -103,7 +103,13 @@ export type AuditAction =
   | "MEMBER_FEE_EXEMPT_CHANGED"
   | "BILLING_CREDIT_APPROVED"
   | "OTHER_EXPENSE_RECORDED"
-  | "CASH_ADJUSTMENT_RECORDED";
+  | "CASH_ADJUSTMENT_RECORDED"
+  | "MURAL_POST_CREATED"
+  | "MURAL_POST_UPDATED"
+  | "MURAL_POST_DELETED"
+  | "MURAL_POST_ADMIN_REMOVED"
+  | "MURAL_REACTION_SET"
+  | "MURAL_REACTION_CLEARED";
 
 /** Entidades referenciadas no AuditLog (AuditLog.entityType). */
 export type AuditEntityType =
@@ -125,7 +131,9 @@ export type AuditEntityType =
   | "Payment"
   | "PaymentReceipt"
   | "CashTransaction"
-  | "BillingCreditAllocation";
+  | "BillingCreditAllocation"
+  | "MuralPost"
+  | "MuralReaction";
 
 export type AuditLogEntry = {
   groupId: string;

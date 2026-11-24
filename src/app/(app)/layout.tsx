@@ -69,6 +69,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     { href: "/historico", label: "Histórico", icon: "historico" },
     { href: "/stats", label: "Estatísticas", icon: "stats" },
     ...(showNiveis ? [niveisItem] : []),
+    ...(!paymentRestricted ? [{ href: "/mural", label: "Mural", icon: "mural" as const }] : []),
     { href: "/financeiro", label: "Financeiro", icon: "finance" },
     { href: "/pagamentos", label: "Pagamentos", icon: "account" },
     { href: "/account", label: "Conta", icon: "account" },

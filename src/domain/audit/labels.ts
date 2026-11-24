@@ -101,6 +101,12 @@ const ACTION_LABELS: Record<string, string> = {
   FINANCIAL_ACCESS_REVOKED: "Liberação financeira revogada",
   OTHER_EXPENSE_RECORDED: "Despesa registrada",
   CASH_ADJUSTMENT_RECORDED: "Ajuste de caixa registrado",
+  MURAL_POST_CREATED: "Lamentação publicada",
+  MURAL_POST_UPDATED: "Lamentação editada",
+  MURAL_POST_DELETED: "Lamentação apagada pelo autor",
+  MURAL_POST_ADMIN_REMOVED: "Lamentação removida pelo admin",
+  MURAL_REACTION_SET: "Reação no mural",
+  MURAL_REACTION_CLEARED: "Reação no mural removida",
 };
 
 export const CATEGORY_LABELS: Record<AuditCategory, string> = {
