@@ -380,8 +380,12 @@ function SessionTeamSubstitutionForm({
         <input type="hidden" name="inMemberId" value={inMemberId} />
         <div>
           <p className={darkTitleMd}>Substituir na escalação</p>
-          <p className={darkMuted}>
-            Sai {outgoing ? playerOptionLabel(outgoing) : "—"}. Altera o time da noite (pré-apito).
+          <p className={darkMuted}>Altera o time oficial da noite (pré-apito).</p>
+        </div>
+        <div className={darkInset}>
+          <p className={darkMutedXs}>Quem sai</p>
+          <p className="mt-1 text-sm font-semibold text-smv-cream">
+            {outgoing ? playerOptionLabel(outgoing) : "Jogador não está mais na escalação"}
           </p>
         </div>
         <label className={darkLabel}>
@@ -389,7 +393,7 @@ function SessionTeamSubstitutionForm({
           <select
             value={inMemberId}
             onChange={(event) => setInMemberId(event.target.value)}
-            disabled={pending}
+            disabled={pending || !outgoing}
             className={darkControl}
           >
             <option value="">Selecione…</option>
@@ -624,6 +628,7 @@ function SubstitutionForm({
   match: MatchView;
   participants: SessionParticipantOption[];
   onMatchUpdated: (match: MatchView) => void;
+  /** Jogador tocado no placar — fica fixo como quem sai. */
   initialOutMemberId?: string;
   initiallyOpen?: boolean;
   onClosed?: () => void;
@@ -631,7 +636,8 @@ function SubstitutionForm({
   const [wantOpen, setWantOpen] = useState(initiallyOpen);
   // Baseline fixed at mount; parent remounts via key when opening from a player tap.
   const [baseline] = useState<MatchActionState>(undefined);
-  const [outMemberId, setOutMemberId] = useState(initialOutMemberId);
+  // Quem sai vem só do toque no placar; não há seletor para trocar no meio do fluxo.
+  const outMemberId = initialOutMemberId;
   const [inMemberId, setInMemberId] = useState("");
   const [state, action, pending] = useActionState(substituteMatchPlayerAction, undefined);
   const operationId = useOperationId(state);
@@ -660,7 +666,6 @@ function SubstitutionForm({
   function close() {
     if (pending) return;
     setWantOpen(false);
-    setOutMemberId("");
     setInMemberId("");
     onClosed?.();
   }
@@ -711,40 +716,22 @@ function SubstitutionForm({
               </button>
             </div>
 
-            <label className={darkLabel}>
-              Quem sai
-              <select
-                value={outMemberId}
-                onChange={(event) => {
-                  setOutMemberId(event.target.value);
-                  setInMemberId("");
-                }}
-                disabled={pending}
-                className={darkControl}
-              >
-                <option value="">Selecione…</option>
-                {onField.map((player) => (
-                  <option key={player.memberId} value={player.memberId}>
-                    {playerOptionLabel(player)}
-                    {player.teamId === match.teamA.id ? ` · ${match.teamA.name}` : ` · ${match.teamB.name}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {affectedTeam && (
-              <div className={darkInset}>
-                <p className={darkMutedXs}>Time afetado</p>
-                <p className="mt-1 text-sm font-semibold text-smv-gold">{affectedTeam.name}</p>
-              </div>
-            )}
+            <div className={darkInset}>
+              <p className={darkMutedXs}>Quem sai</p>
+              <p className="mt-1 text-sm font-semibold text-smv-cream">
+                {outgoing ? playerOptionLabel(outgoing) : "Jogador não está mais em campo"}
+              </p>
+              {affectedTeam ? (
+                <p className="mt-1 text-sm font-medium text-smv-gold">{affectedTeam.name}</p>
+              ) : null}
+            </div>
 
             <label className={darkLabel}>
               Quem entra
               <select
                 value={inMemberId}
                 onChange={(event) => setInMemberId(event.target.value)}
-                disabled={pending || !outMemberId}
+                disabled={pending || !outgoing}
                 className={darkControl}
               >
                 <option value="">Selecione…</option>
