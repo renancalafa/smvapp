@@ -43,7 +43,11 @@ export function isActiveDecidedDraw(draw: NightModeDraw | null | undefined): boo
 
 /**
  * Elegível para Ao Vivo: sorteio DECIDED ativo, sessão não encerrada/cancelada,
- * e ainda dentro da janela de jogo (ou com partida ativa além da janela).
+ * já iniciada (ou com partida com cronômetro ligado), e ainda dentro da janela
+ * de jogo (ou com partida ativa além da janela).
+ *
+ * Sessões futuras só com Draw DECIDED NÃO roubam o foco — evita vazamento de
+ * panela/partida de outra data para o Ao Vivo enquanto se prepara uma sessão atual.
  */
 export function isLiveEligibleSession(
   session: NightModeSession,
@@ -52,6 +56,8 @@ export function isLiveEligibleSession(
 ): boolean {
   if (session.status === "FINISHED" || session.status === "CANCELLED") return false;
   if (!isActiveDecidedDraw(draw)) return false;
+  // Antes do startsAt: só aparece se já houver partida com relógio (kickoff antecipado).
+  if (nowMs < session.startsAtMs && !session.hasActiveMatch) return false;
   return (
     decideInProgressSpectatorFocus({
       nowMs,

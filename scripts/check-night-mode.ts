@@ -262,6 +262,52 @@ function draw(
 }
 
 {
+  // Sessão futura com Draw DECIDED não deve abrir Ao Vivo nem roubar foco da atual.
+  const current = session({
+    id: "extra-now",
+    status: "IN_PROGRESS",
+    startsAtMs: nowMs - 10 * 60_000,
+  });
+  const future = session({
+    id: "auto-future",
+    status: "IN_PROGRESS",
+    startsAtMs: nowMs + 4 * 24 * 60 * 60_000,
+  });
+  const futureOnly = resolveNightNavMode(
+    [future],
+    [draw({ gameSessionId: "auto-future", status: "DECIDED", winningOptionId: "panela" })],
+    nowMs,
+  );
+  check(
+    "futura com DECIDED (sem partida ativa) → não abre Ao Vivo",
+    futureOnly.kind === "rodada",
+  );
+
+  const stolen = resolveNightNavMode(
+    [current, future],
+    [
+      draw({ gameSessionId: "extra-now", status: "DECIDED", winningOptionId: "a" }),
+      draw({ gameSessionId: "auto-future", status: "DECIDED", winningOptionId: "panela" }),
+    ],
+    nowMs,
+  );
+  check(
+    "atual + futura DECIDED → Ao Vivo fica na sessão já iniciada",
+    stolen.kind === "ao_vivo" && stolen.liveSessionId === "extra-now",
+  );
+
+  const earlyKickoff = resolveNightNavMode(
+    [{ ...future, hasActiveMatch: true }],
+    [draw({ gameSessionId: "auto-future", status: "DECIDED", winningOptionId: "panela" })],
+    nowMs,
+  );
+  check(
+    "futura com partida ativa (kickoff antecipado) → Ao Vivo",
+    earlyKickoff.kind === "ao_vivo" && earlyKickoff.liveSessionId === "auto-future",
+  );
+}
+
+{
   const voting = session({ id: "vote", status: "OPEN", startsAtMs: t2 });
   const finished = session({
     id: "fin",
