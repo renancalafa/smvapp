@@ -10,7 +10,7 @@ import { formText } from "@/server/auth/validation";
 import { UserFacingError } from "@/server/errors";
 import { isUuid } from "@/server/modules/members/validation";
 import { logOperation } from "@/server/observability/log";
-import { assignSessionScout, revokeSessionScout } from "./service";
+import { assignSessionScout, assignSessionScouts, revokeSessionScout } from "./service";
 
 export type ScoutActionState =
   | { status: "error"; error: string }
@@ -19,28 +19,60 @@ export type ScoutActionState =
 
 const UNEXPECTED = "Não foi possível concluir agora. Tente novamente em instantes.";
 
+function readUserIds(formData: FormData): string[] {
+  const many = formData
+    .getAll("userId")
+    .map((value) => String(value).trim())
+    .filter(Boolean);
+  if (many.length > 0) return [...new Set(many)];
+  const single = formText(formData, "userId");
+  return single ? [single] : [];
+}
+
 export async function assignSessionScoutAction(
   _previous: ScoutActionState,
   formData: FormData,
 ): Promise<ScoutActionState> {
   const viewer = await requireAdminAction();
   const sessionId = formText(formData, "sessionId");
-  const userId = formText(formData, "userId");
-  if (!isUuid(sessionId) || !isUuid(userId)) {
-    return { status: "error", error: "Escolha um jogador válido." };
+  const userIds = readUserIds(formData);
+  if (!isUuid(sessionId) || userIds.length === 0 || userIds.some((id) => !isUuid(id))) {
+    return { status: "error", error: "Escolha ao menos um jogador válido." };
   }
   const started = Date.now();
   try {
-    await assignSessionScout(viewer, sessionId, userId);
+    if (userIds.length === 1) {
+      await assignSessionScout(viewer, sessionId, userIds[0]!);
+      logOperation({
+        operation: "SESSION_SCOUT_ASSIGN",
+        actorUserId: viewer.user.id,
+        gameSessionId: sessionId,
+        durationMs: Date.now() - started,
+        outcome: "success",
+      });
+      refresh();
+      return { status: "done", message: "Scout atribuído à sessão." };
+    }
+
+    const result = await assignSessionScouts(viewer, sessionId, userIds);
     logOperation({
       operation: "SESSION_SCOUT_ASSIGN",
       actorUserId: viewer.user.id,
       gameSessionId: sessionId,
       durationMs: Date.now() - started,
       outcome: "success",
+      message: `assigned=${result.assigned};skipped=${result.skippedDuplicates}`,
     });
     refresh();
-    return { status: "done", message: "Scout atribuído à sessão." };
+    const skipNote =
+      result.skippedDuplicates > 0 ? ` (${result.skippedDuplicates} já eram scouts)` : "";
+    return {
+      status: "done",
+      message:
+        result.assigned === 1
+          ? `1 scout atribuído à sessão.${skipNote}`
+          : `${result.assigned} scouts atribuídos à sessão.${skipNote}`,
+    };
   } catch (error) {
     const durationMs = Date.now() - started;
     if (error instanceof UserFacingError) {
@@ -56,7 +88,7 @@ export async function assignSessionScoutAction(
         severity: outcome === "DENIED" ? "WARN" : "ERROR",
         durationMs,
         reason: error.message,
-        metadata: { targetUserId: userId },
+        metadata: { targetUserIds: userIds },
       });
       logOperation({
         operation: "SESSION_SCOUT_ASSIGN",
@@ -81,7 +113,7 @@ export async function assignSessionScoutAction(
       severity: "ERROR",
       durationMs,
       reason: "Erro inesperado ao atribuir scout",
-      metadata: { targetUserId: userId },
+      metadata: { targetUserIds: userIds },
     });
     return { status: "error", error: UNEXPECTED };
   }

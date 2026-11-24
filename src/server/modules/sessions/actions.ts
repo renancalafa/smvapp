@@ -150,13 +150,18 @@ export async function adminConfirmOnBehalfAction(
   const viewer = await requireAdminAction();
   const sessionId = formText(formData, "sessionId");
   const memberId = formText(formData, "memberId");
-  const reason = readReason(formData);
+  const reasonRaw = formText(formData, "reason").trim().replace(/\s+/g, " ");
   if (!isUuid(sessionId) || !isUuid(memberId)) {
     return { status: "error", error: "Escolha o jogador a confirmar." };
   }
-  if (!reason) return { status: "error", error: `Informe o motivo (até ${REASON_MAX_LENGTH} caracteres).` };
+  if (reasonRaw.length > REASON_MAX_LENGTH) {
+    return { status: "error", error: `O motivo pode ter no máximo ${REASON_MAX_LENGTH} caracteres.` };
+  }
   try {
-    const result = await adminConfirmOnBehalf(viewer, sessionId, { memberId, reason });
+    const result = await adminConfirmOnBehalf(viewer, sessionId, {
+      memberId,
+      reason: reasonRaw || null,
+    });
     refresh();
     if (result.status === "PARTICIPANT") {
       return { status: "done", message: "Confirmado pelo jogador: entrou como participante." };

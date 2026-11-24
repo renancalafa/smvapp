@@ -346,13 +346,12 @@ export async function respondToSession(
 export async function adminConfirmOnBehalf(
   viewer: Viewer,
   sessionId: string,
-  input: { memberId: string; reason: string },
+  input: { memberId: string; reason?: string | null },
 ): Promise<SelfResponseResult> {
   if (viewer.member.role !== "ADMIN") {
     throw new UserFacingError("Acesso restrito a administradores.");
   }
-  const reason = input.reason.trim().replace(/\s+/g, " ");
-  if (!reason) throw new UserFacingError("Informe o motivo da confirmação.");
+  const reason = (input.reason ?? "").trim().replace(/\s+/g, " ");
   if (reason.length > 300) throw new UserFacingError("O motivo pode ter no máximo 300 caracteres.");
 
   return withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
@@ -387,7 +386,7 @@ export async function adminConfirmOnBehalf(
       member: { id: member.id, modality: member.modality },
       source: "ADMIN",
       auditAction: "REGISTRATION_ADMIN_CONFIRMED_ON_BEHALF",
-      reason,
+      reason: reason || null,
       targetUsername: member.user.username,
       actorUsername: viewer.user.username,
       removedMessage: "Esse jogador foi removido desta sessão. Use inclusão excepcional se precisar recolocar.",

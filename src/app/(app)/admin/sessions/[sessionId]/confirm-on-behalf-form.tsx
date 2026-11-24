@@ -78,11 +78,11 @@ export function ConfirmOnBehalfForm({
         groups={groups}
       />
       <TextField
-        label="Motivo"
+        label="Motivo (opcional)"
         name="reason"
-        required
         maxLength={300}
         placeholder="Ex.: Confirmado a pedido do jogador"
+        hint="Opcional — a confirmação e o admin responsável ficam no histórico mesmo sem motivo."
       />
       <FormError message={state?.status === "error" ? state.error : undefined} />
       {state?.status === "done" && <p className={darkAlertSuccess}>{state.message}</p>}

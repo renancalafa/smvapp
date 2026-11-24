@@ -249,6 +249,21 @@ async function dbScenario(
   const b1 = await scouts.assignSessionScout(adminViewer, session.id, scoutB.user.id);
   check("múltiplos scouts na mesma sessão", !!b1.id);
 
+  // Batch atômico: dedupe + skip já ativos; depois revoga B e reatribui em lote com A (já ativo).
+  await scouts.revokeSessionScout(adminViewer, session.id, b1.id);
+  const batch = await scouts.assignSessionScouts(adminViewer, session.id, [
+    scoutB.user.id,
+    scoutB.user.id,
+    scoutA.user.id,
+  ]);
+  check(
+    "batch atribui 1 novo e ignora duplicata/já ativo",
+    batch.assigned === 1 && batch.skippedDuplicates === 1,
+    `assigned=${batch.assigned};skipped=${batch.skippedDuplicates}`,
+  );
+  const b1AfterBatch = batch.ids[0]!;
+  check("batch retorna id do novo scout", !!b1AfterBatch);
+
   const board = await scoutQueries.getSessionScoutBoard(group.id, session.id);
   check(
     "candidatos só PARTICIPANT sem scout",
@@ -269,7 +284,7 @@ async function dbScenario(
     !(await authorize.viewerCanOperateMatch(scoutB, session.id)),
   );
   const revokedB = await tx.sessionScout.findFirst({
-    where: { id: b1.id },
+    where: { id: b1AfterBatch },
     select: { revokedAt: true, revokedByUserId: true },
   });
   check(

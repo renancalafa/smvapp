@@ -390,6 +390,28 @@ async function scenario(
     ),
   );
 
+  const sessionOptionalReason = await createOpenSession(tx, group.id, season.id, {
+    maxPlayers: 2,
+    priorityOpen: false,
+  });
+  const optionalConfirm = await sessions.adminConfirmOnBehalf(adminViewer, sessionOptionalReason.id, {
+    memberId: monthly[0]!.id,
+    reason: "",
+  });
+  check("motivo opcional: confirma sem reason", optionalConfirm.status === "PARTICIPANT");
+  const optionalAudit = await tx.auditLog.findFirst({
+    where: {
+      gameSessionId: sessionOptionalReason.id,
+      action: "REGISTRATION_ADMIN_CONFIRMED_ON_BEHALF",
+    },
+    orderBy: { createdAt: "desc" },
+    select: { actorUserId: true, reason: true },
+  });
+  check(
+    "motivo opcional: AuditLog guarda admin sem reason",
+    Boolean(optionalAudit && optionalAudit.actorUserId === admin.user.id && !optionalAudit.reason),
+  );
+
   await expectRejected(
     "PLAYER não confirma em nome de outro",
     () =>

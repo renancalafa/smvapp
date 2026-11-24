@@ -62,6 +62,7 @@ export function PanelaAdminPanel(props: {
 }) {
   const { sessionId, draft, rosterOptions } = props;
   const confirmSubmit = useConfirmSubmit();
+  const [createOpen, setCreateOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [amendReason, setAmendReason] = useState("");
   const [cancelReason, setCancelReason] = useState("");
@@ -139,7 +140,16 @@ export function PanelaAdminPanel(props: {
 
       <Flash message={flash} />
 
-      {!draft && (
+      {!draft && !createOpen && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <p className={darkMuted}>Nenhuma panela ativa nesta sessão.</p>
+          <button type="button" onClick={() => setCreateOpen(true)} className={`min-h-11 ${darkBtnPrimary}`}>
+            Ativar Panela
+          </button>
+        </div>
+      )}
+
+      {!draft && createOpen && (
         <form action={createAction} className="flex flex-col gap-3">
           <p className={darkSectionLabel}>Criar panela</p>
           <p className={darkMutedXs}>Selecione 1 ou 2 aniversariantes (mensalistas elegíveis).</p>
@@ -161,9 +171,19 @@ export function PanelaAdminPanel(props: {
             ))}
           </ul>
           <input type="hidden" name="sessionId" value={sessionId} />
-          <button type="submit" disabled={createPending} className={darkBtnPrimary}>
-            {createPending ? "Criando…" : "Criar panela"}
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={createPending}
+              onClick={() => setCreateOpen(false)}
+              className={darkBtnSecondary}
+            >
+              Cancelar
+            </button>
+            <button type="submit" disabled={createPending} className={darkBtnPrimary}>
+              {createPending ? "Criando…" : "Criar panela"}
+            </button>
+          </div>
         </form>
       )}
 

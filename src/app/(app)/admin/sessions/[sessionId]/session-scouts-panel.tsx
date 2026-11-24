@@ -1,15 +1,15 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useMemo, useState } from "react";
 import { useConfirmSubmit } from "@/components/confirm-dialog";
 import { ActionToast } from "@/components/toast/action-toast";
 import {
   darkAlertError,
   darkBtnDanger,
   darkBtnPrimary,
+  darkBtnSecondary,
   darkControl,
   darkEmptyCompact,
-  darkLabel,
   darkList,
   darkMuted,
   darkMutedXs,
@@ -51,6 +51,37 @@ export function SessionScoutsPanel({
   const [assignState, assignAction, assigning] = useActionState(assignSessionScoutAction, undefined);
   const [revokeState, revokeAction, revoking] = useActionState(revokeSessionScoutAction, undefined);
   const confirmSubmit = useConfirmSubmit();
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return candidates;
+    return candidates.filter((candidate) => candidate.label.toLowerCase().includes(needle));
+  }, [candidates, query]);
+
+  function toggle(userId: string) {
+    setSelected((current) =>
+      current.includes(userId) ? current.filter((id) => id !== userId) : [...current, userId],
+    );
+  }
+
+  function closeAssignForm() {
+    setAssignOpen(false);
+    setQuery("");
+    setSelected([]);
+  }
+
+  const [prevAssignState, setPrevAssignState] = useState(assignState);
+  if (assignState !== prevAssignState) {
+    setPrevAssignState(assignState);
+    if (assignState?.status === "done") {
+      setAssignOpen(false);
+      setQuery("");
+      setSelected([]);
+    }
+  }
 
   return (
     <section className="flex flex-col gap-3">
@@ -98,28 +129,96 @@ export function SessionScoutsPanel({
       <Feedback state={revokeState} />
 
       {canManage ? (
-        <form action={assignAction} className="flex flex-col gap-2">
-          <label className={darkLabel}>
-            Atribuir scout
-            <select name="userId" required disabled={assigning || candidates.length === 0} className={darkControl}>
-              <option value="">{candidates.length === 0 ? "Ninguém disponível" : "Selecione…"}</option>
-              {candidates.map((candidate) => (
-                <option key={candidate.userId} value={candidate.userId}>
-                  {candidate.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <input type="hidden" name="sessionId" value={sessionId} />
-          <button
-            type="submit"
-            disabled={assigning || candidates.length === 0}
-            className={`min-h-11 w-full ${darkBtnPrimary}`}
+        !assignOpen ? (
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className={darkMutedXs}>
+              {candidates.length === 0
+                ? "Nenhum participante elegível para scout."
+                : `${candidates.length} participante(s) elegível(is).`}
+            </p>
+            <button
+              type="button"
+              disabled={candidates.length === 0}
+              onClick={() => setAssignOpen(true)}
+              className={`min-h-11 w-full sm:w-auto sm:min-w-[10rem] ${darkBtnPrimary}`}
+            >
+              Atribuir scouts
+            </button>
+          </div>
+        ) : (
+          <form
+            action={assignAction}
+            className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-black/20 p-3"
+            onSubmit={() => {
+              /* seleção via checkboxes name=userId */
+            }}
           >
-            {assigning ? "Atribuindo…" : "Atribuir scout"}
-          </button>
-          <Feedback state={assignState} />
-        </form>
+            <input type="hidden" name="sessionId" value={sessionId} />
+            <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+              <p className="text-sm font-medium text-white/75">Selecionar scouts</p>
+              <p className={darkMutedXs}>
+                {selected.length === 0
+                  ? "Nenhum selecionado"
+                  : `${selected.length} selecionado${selected.length === 1 ? "" : "s"}`}
+              </p>
+            </div>
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Buscar por nome…"
+              className={darkControl}
+              aria-label="Buscar candidatos a scout"
+            />
+            <ul className="grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2">
+              {filtered.length === 0 ? (
+                <li className={`px-1 py-2 sm:col-span-2 ${darkMuted}`}>Nenhum resultado.</li>
+              ) : (
+                filtered.map((candidate) => {
+                  const checked = selected.includes(candidate.userId);
+                  return (
+                    <label
+                      key={candidate.userId}
+                      className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-sm text-smv-cream transition hover:border-smv-gold/40"
+                    >
+                      <input
+                        type="checkbox"
+                        name="userId"
+                        value={candidate.userId}
+                        checked={checked}
+                        onChange={() => toggle(candidate.userId)}
+                        className="size-4 accent-smv-gold"
+                      />
+                      <span className="min-w-0 flex-1 truncate">{candidate.label}</span>
+                    </label>
+                  );
+                })
+              )}
+            </ul>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={assigning}
+                onClick={closeAssignForm}
+                className={darkBtnSecondary}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={assigning || selected.length === 0}
+                className={darkBtnPrimary}
+              >
+                {assigning
+                  ? "Atribuindo…"
+                  : selected.length <= 1
+                    ? "Atribuir scout"
+                    : `Atribuir ${selected.length} scouts`}
+              </button>
+            </div>
+            <Feedback state={assignState} />
+          </form>
+        )
       ) : (
         <p className={darkEmptyCompact}>Sessão encerrada ou cancelada: não dá para atribuir novos scouts.</p>
       )}
