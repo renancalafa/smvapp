@@ -48,6 +48,15 @@ function check(name: string, ok: boolean, detail?: string) {
   results.push({ name, ok, detail });
 }
 
+async function checkBlocked(name: string, run: () => Promise<unknown>, message: string) {
+  try {
+    await run();
+    check(name, false);
+  } catch (error) {
+    check(name, error instanceof Error && error.message.includes(message));
+  }
+}
+
 type MemberRow = {
   id: string;
   role: "ADMIN" | "PLAYER";
@@ -152,29 +161,30 @@ async function scenario(tx: Tx, sessions: typeof import("../src/server/modules/s
   const now = Date.now();
   const hour = 3_600_000;
   // GENERAL: prazo dos mensalistas já passou — diarista na espera pode ser promovido.
+  const generalSession = {
+    groupId: group.id,
+    seasonId: season.id,
+    status: "OPEN",
+    type: "NORMAL",
+    origin: "EXTRAORDINARY",
+    scheduledFor: new Date(now + 24 * hour),
+    startsAt: new Date(now + 24 * hour),
+    endsAt: new Date(now + 26 * hour),
+    maxExtraMinutes: 10,
+    registrationOpensAt: new Date(now - 2 * hour),
+    openedAt: new Date(now - 2 * hour),
+    priorityDeadlineAt: new Date(now - hour),
+    priorityClosedAt: new Date(now - hour),
+    maxPlayers: 2,
+    teamSize: 2,
+    matchDurationSec: 420,
+    drawOptionsCount: 2,
+    drawMinOptionDifference: 2,
+    dailyFeeCents: 1000,
+    venueName: "Teste dual-choice (rollback)",
+  } satisfies Prisma.GameSessionUncheckedCreateInput;
   const { id: sessionId } = await tx.gameSession.create({
-    data: {
-      groupId: group.id,
-      seasonId: season.id,
-      status: "OPEN",
-      type: "NORMAL",
-      origin: "EXTRAORDINARY",
-      scheduledFor: new Date(now + 24 * hour),
-      startsAt: new Date(now + 24 * hour),
-      endsAt: new Date(now + 26 * hour),
-      maxExtraMinutes: 10,
-      registrationOpensAt: new Date(now - 2 * hour),
-      openedAt: new Date(now - 2 * hour),
-      priorityDeadlineAt: new Date(now - hour),
-      priorityClosedAt: new Date(now - hour),
-      maxPlayers: 2,
-      teamSize: 2,
-      matchDurationSec: 420,
-      drawOptionsCount: 2,
-      drawMinOptionDifference: 2,
-      dailyFeeCents: 1000,
-      venueName: "Teste dual-choice (rollback)",
-    },
+    data: generalSession,
     select: { id: true },
   });
 
@@ -254,6 +264,96 @@ async function scenario(tx: Tx, sessions: typeof import("../src/server/modules/s
   const leftQueue = await respond(m1, "DECLINE");
   check("WAITLISTED → DECLINE vira WITHDRAWN", leftQueue.status === "WITHDRAWN");
   check("sair da espera não mexe no participante promovido", (await statusOf(d1)) === "PARTICIPANT");
+
+  const ordinaryStartsAt = new Date(Date.UTC(2097, 0, 14, 19));
+  const ordinary = await tx.gameSession.create({
+    data: {
+      ...generalSession,
+      origin: "AUTOMATIC",
+      scheduledFor: new Date(Date.UTC(2097, 0, 14)),
+      startsAt: ordinaryStartsAt,
+      endsAt: new Date(ordinaryStartsAt.getTime() + 2 * hour),
+    },
+  });
+  const ordinaryResponse = () => sessions.respondToSession(adminViewer, ordinary.id, "CONFIRM");
+  await ordinaryResponse();
+  const adminRegistration = await tx.sessionRegistration.findUniqueOrThrow({
+    where: { gameSessionId_memberId: { gameSessionId: ordinary.id, memberId: admin.id } },
+  });
+  await sessions.adminRemoveRegistration(adminViewer, ordinary.id, adminRegistration.id, "Remoção do próprio ADMIN");
+  const adminReentry = await ordinaryResponse();
+  const adminReconfirmed = await tx.sessionRegistration.findUniqueOrThrow({ where: { id: adminRegistration.id } });
+  check(
+    "sessão comum: ADMIN se remove e confirma na mesma inscrição com presença",
+    adminReentry.status === "PARTICIPANT" && adminReconfirmed.attendance === "PRESENT" &&
+      adminReconfirmed.source === "SELF" && adminReconfirmed.manualOverrideAt === null,
+  );
+  await sessions.adminRemoveRegistration(adminViewer, ordinary.id, adminRegistration.id, "Antes do bloqueio");
+  await tx.gameSession.update({ where: { id: ordinary.id }, data: { registrationOpensAt: new Date(now + hour) } });
+  await checkBlocked("removido não confirma antes da abertura", ordinaryResponse, "ainda não abriu");
+  await tx.gameSession.update({
+    where: { id: ordinary.id },
+    data: { status: "CANCELLED", cancelledAt: new Date(now), cancelReason: "Teste de reentrada" },
+  });
+  await checkBlocked("removido não reentra em sessão cancelada", ordinaryResponse, "cancelada");
+
+  const loadGeneral = (member: MemberRow) => tx.sessionRegistration.findUniqueOrThrow({
+    where: { gameSessionId_memberId: { gameSessionId: sessionId, memberId: member.id } },
+  });
+  const seatedDaily = await loadGeneral(d1);
+  const reason = "Libera vaga do participante";
+  const removal = await sessions.adminRemoveRegistration(adminViewer, sessionId, seatedDaily.id, reason);
+  const removed = await loadGeneral(d1);
+  check(
+    "extraordinária: remoção libera vaga, limpa presença e promove a espera",
+    removed.status === "REMOVED" && removed.attendance === null && removal.promoted === 1 &&
+      (await loadGeneral(m3)).attendance === "PRESENT",
+  );
+  await respond(d2, "CONFIRM");
+  await tx.sessionRegistration.update({
+    where: { id: (await loadGeneral(d2)).id },
+    data: { queueSortAt: new Date(now - 1_000) },
+  });
+  const lateReentry = await respond(d1, "CONFIRM");
+  const queuedAgain = await loadGeneral(d1);
+  const ahead = await loadGeneral(d2);
+  check(
+    "reentrada após prazo fica em GENERAL atrás da espera, sem recuperar a vaga",
+    lateReentry.status === "WAITLISTED" && queuedAgain.id === seatedDaily.id &&
+      queuedAgain.priorityTier === "GENERAL" && queuedAgain.attendance === null &&
+      queuedAgain.queueSortAt!.getTime() > ahead.queueSortAt!.getTime() &&
+      (await statusOf(m3)) === "PARTICIPANT" && (await statusOf(m2)) === "PARTICIPANT",
+  );
+  check(
+    "reentrada preserva o evento anterior de remoção",
+    (await tx.auditLog.count({
+      where: { action: "REGISTRATION_ADMIN_REMOVED", entityId: seatedDaily.id, reason },
+    })) === 1,
+  );
+  const removedFromWaitlist = await sessions.adminRemoveRegistration(adminViewer, sessionId, ahead.id, "Sai da espera");
+  await tx.groupMember.update({ where: { id: d2.id }, data: { status: "INACTIVE" } });
+  await checkBlocked("jogador removido e inativo não confirma", () => respond(d2, "CONFIRM"), "inativos");
+  await tx.groupMember.update({ where: { id: d2.id }, data: { status: "ACTIVE" } });
+  await tx.sessionRegistration.update({
+    where: { id: queuedAgain.id },
+    data: { queueSortAt: new Date(now - 500) },
+  });
+  const backFromWaitlist = await respond(d2, "CONFIRM");
+  const waitlistedAgain = await loadGeneral(d2);
+  check(
+    "remoção da espera não promove ninguém e a reconfirmação entra no fim",
+    removedFromWaitlist.promoted === 0 && backFromWaitlist.status === "WAITLISTED" &&
+      waitlistedAgain.id === ahead.id && waitlistedAgain.attendance === null &&
+      waitlistedAgain.queueSortAt!.getTime() > (await loadGeneral(d1)).queueSortAt!.getTime(),
+  );
+  await respond(m2, "DECLINE");
+  check("FIFO: primeiro da espera é promovido com presença", (await loadGeneral(d1)).attendance === "PRESENT");
+  await sessions.markAttendance(adminViewer, sessionId, seatedDaily.id, "ABSENT");
+  check(
+    "ABSENT mantém a vaga e nenhuma diária é criada antes do encerramento",
+    (await loadGeneral(d1)).status === "PARTICIPANT" && (await loadGeneral(d1)).attendance === "ABSENT" &&
+      (await statusOf(d2)) === "WAITLISTED" && (await tx.charge.count({ where: { gameSessionId: sessionId } })) === 0,
+  );
 
   // --- PRIORITY: vagas vazias sem “Não vou” ≠ cota; ausência explícita libera FIFO ---
   const { id: prioritySessionId } = await tx.gameSession.create({
@@ -537,6 +637,12 @@ async function scenario(tx: Tx, sessions: typeof import("../src/server/modules/s
       select: { id: true },
     })
   ).id;
+  const priorityRemoval = await sessions.adminRemoveRegistration(adminViewer, promoteSession.id, m1PromId, "Libera vaga na prioridade");
+  check(
+    "remoção de mensalista não cria cota de diarista antes do prazo",
+    priorityRemoval.promoted === 0 && (await tx.sessionRegistration.findUniqueOrThrow({ where: { id: d2PromId } })).status === "WAITLISTED",
+  );
+  check("mensalista removido pode voltar a ocupar vaga pela prioridade", (await respondProm(m1, "CONFIRM")).status === "PARTICIPANT");
   await tx.draw.create({
     data: {
       gameSessionId: promoteSession.id,
@@ -550,6 +656,16 @@ async function scenario(tx: Tx, sessions: typeof import("../src/server/modules/s
   });
   await sessions.adminRemoveRegistration(adminViewer, promoteSession.id, m1PromId, "Libera vaga sob votação");
   await sessions.adminPromoteRegistration(adminViewer, promoteSession.id, d2PromId, "Promove diarista antes do prazo");
+  const earlyReentry = await respondProm(m1, "CONFIRM");
+  const monthlyReentry = await tx.sessionRegistration.findUniqueOrThrow({ where: { id: m1PromId } });
+  check(
+    "sorteio antecipado: mensalista removido volta apenas à espera prioritária",
+    earlyReentry.status === "WAITLISTED" && monthlyReentry.priorityTier === "MONTHLY_PRIORITY" &&
+      monthlyReentry.attendance === null,
+  );
+  await sessions.adminRemoveRegistration(adminViewer, promoteSession.id, m1PromId, "Sai da espera sob votação");
+  await tx.gameSession.update({ where: { id: promoteSession.id }, data: { priorityDeadlineAt: new Date(now - 500) } });
+  await checkBlocked("sorteio após prazo bloqueia reentrada do removido", () => respondProm(m1, "CONFIRM"), "Votação iniciada");
   const d2AfterPromote = await tx.sessionRegistration.findUniqueOrThrow({
     where: { gameSessionId_memberId: { gameSessionId: promoteSession.id, memberId: d2.id } },
     select: { status: true, manualOverrideAt: true },
@@ -626,6 +742,11 @@ async function scenario(tx: Tx, sessions: typeof import("../src/server/modules/s
   check("draw VOTING: Não vou do jogador bloqueado", declineBlocked);
   check("draw VOTING: diarista permanece na espera (sem promoção automática)", (await statusL(d1)) === "WAITLISTED");
   check("draw VOTING: participantes intactos", (await statusL(m1)) === "PARTICIPANT" && (await statusL(m2)) === "PARTICIPANT");
+  const dailyUnderDraw = await tx.sessionRegistration.findUniqueOrThrow({
+    where: { gameSessionId_memberId: { gameSessionId: lockedSession.id, memberId: d1.id } },
+  });
+  await sessions.adminRemoveRegistration(adminViewer, lockedSession.id, dailyUnderDraw.id, "Sai da espera com votação");
+  await checkBlocked("sorteio bloqueia reentrada de diarista removido", () => respondL(d1, "CONFIRM"), "Votação iniciada");
 
   void m3;
 }

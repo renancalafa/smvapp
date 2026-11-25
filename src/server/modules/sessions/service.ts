@@ -132,15 +132,14 @@ async function confirmMemberLocked(
     reason: string | null;
     targetUsername?: string;
     actorUsername?: string;
-    removedMessage: string;
   },
 ): Promise<SelfResponseResult> {
   const existing = await tx.sessionRegistration.findUnique({
     where: { gameSessionId_memberId: { gameSessionId: session.id, memberId: input.member.id } },
     select: { id: true, status: true, priorityTier: true, queuedAt: true, queueSortAt: true },
   });
-  if (existing?.status === "REMOVED") {
-    throw new UserFacingError(input.removedMessage);
+  if (existing?.status === "REMOVED" && input.source === "ADMIN") {
+    throw new UserFacingError("Esse jogador foi removido desta sessão. Use inclusão excepcional se precisar recolocar.");
   }
   if (existing && QUEUED.includes(existing.status)) {
     await clearPriorityReminderForMember(tx, session.id, input.member.id);
@@ -248,14 +247,6 @@ export async function respondToSession(
       throw new UserFacingError(ATTENDANCE_LOCKED_MESSAGE);
     }
 
-    const existing = await tx.sessionRegistration.findUnique({
-      where: { gameSessionId_memberId: { gameSessionId: session.id, memberId: member.id } },
-      select: { id: true, status: true, priorityTier: true, queuedAt: true, queueSortAt: true },
-    });
-    if (existing?.status === "REMOVED") {
-      throw new UserFacingError("Você foi removido desta sessão por um administrador. Fale com um ADMIN.");
-    }
-
     if (response === "CONFIRM") {
       return confirmMemberLocked(tx, session, now, {
         groupId: viewer.group.id,
@@ -264,8 +255,15 @@ export async function respondToSession(
         source: "SELF",
         auditAction: "REGISTRATION_CONFIRMED",
         reason: null,
-        removedMessage: "Você foi removido desta sessão por um administrador. Fale com um ADMIN.",
       });
+    }
+
+    const existing = await tx.sessionRegistration.findUnique({
+      where: { gameSessionId_memberId: { gameSessionId: session.id, memberId: member.id } },
+      select: { id: true, status: true, priorityTier: true, queuedAt: true, queueSortAt: true },
+    });
+    if (existing?.status === "REMOVED") {
+      throw new UserFacingError("Você foi removido desta sessão por um administrador. Fale com um ADMIN.");
     }
 
     if (existing && QUEUED.includes(existing.status)) {
@@ -389,7 +387,6 @@ export async function adminConfirmOnBehalf(
       reason: reason || null,
       targetUsername: member.user.username,
       actorUsername: viewer.user.username,
-      removedMessage: "Esse jogador foi removido desta sessão. Use inclusão excepcional se precisar recolocar.",
     });
   });
 }

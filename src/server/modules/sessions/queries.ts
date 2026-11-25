@@ -7,7 +7,7 @@ import {
 } from "@/domain/presence/allocate";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/server/db";
-import { allocationPhase, effectiveCapacity } from "./engine";
+import { allocationPhase, effectiveCapacity, participantsFrozen } from "./engine";
 
 const SESSION_SELECT = {
   id: true,
@@ -76,6 +76,7 @@ export type SessionBoard = {
   capacity: number;
   /** Votação iniciada (sorteio ativo): só o ADMIN muda a lista e a fila não promove sozinha. */
   attendanceLocked: boolean;
+  removedReentryLocked: boolean;
   participants: RegistrationRow[];
   waitlist: RegistrationRow[];
   declined: RegistrationRow[];
@@ -97,13 +98,19 @@ async function buildBoard(session: SessionRow, now: Date): Promise<SessionBoard>
   const byRespondedAt = (a: RegistrationRow, b: RegistrationRow) => a.respondedAt.getTime() - b.respondedAt.getTime();
   const declined = registrations.filter((registration) => registration.status === "DECLINED").sort(byRespondedAt);
   const withdrawn = registrations.filter((registration) => registration.status === "WITHDRAWN").sort(byRespondedAt);
+  const removed = registrations.filter((registration) => registration.status === "REMOVED").sort(byRespondedAt);
+  const displayPhase = sessionPhase(session, now);
+  const removedReentryLocked =
+    removed.length > 0 && (displayPhase === "PRIORITY" || displayPhase === "GENERAL") &&
+    await participantsFrozen(db, session.id);
   const priorityGeneralCap =
     phase === "PRIORITY" ? countMonthlyExplicitAbsences([...declined, ...withdrawn]) : 0;
   return {
     session,
-    phase: sessionPhase(session, now),
+    phase: displayPhase,
     capacity: effectiveCapacity(session),
     attendanceLocked: activeDraws > 0,
+    removedReentryLocked,
     participants: queued
       .filter((entry) => entry.status === "PARTICIPANT")
       .sort(compareQueue)
@@ -111,7 +118,7 @@ async function buildBoard(session: SessionRow, now: Date): Promise<SessionBoard>
     waitlist: orderWaitlist(queued, phase, { priorityGeneralCap }).map((entry) => entry.row),
     declined,
     withdrawn,
-    removed: registrations.filter((registration) => registration.status === "REMOVED").sort(byRespondedAt),
+    removed,
   };
 }
 

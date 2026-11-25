@@ -24,10 +24,9 @@ export function MySessionStatus({
     board.phase === "PRIORITY" &&
     isMonthly &&
     mine?.status !== "PARTICIPANT" &&
-    mine?.status !== "WAITLISTED" &&
-    mine?.status !== "REMOVED";
+    mine?.status !== "WAITLISTED";
   const removed = mine?.status === "REMOVED";
-  const confirmEnabled = open && !removed && (!locked || lateMonthlyWaitlist);
+  const confirmEnabled = open && (!removed || !board.removedReentryLocked) && (!locked || lateMonthlyWaitlist);
   const declineEnabled = open && !removed && !locked;
   const disabledReason = !open
     ? board.phase === "SCHEDULED"
@@ -89,7 +88,7 @@ export function MySessionStatus({
           pode entrar na lista de espera, à frente dos diaristas.
         </p>
       )}
-      {!removed && (
+      {(!removed || confirmEnabled) && (
         <RespondButtons
           sessionId={board.session.id}
           myStatus={mine?.status ?? null}

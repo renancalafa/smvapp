@@ -361,6 +361,19 @@ async function dbScenario(
       kicked.remainingMs <= 420_000,
   );
   check("apito da 1ª partida congela a lista", await participantsFrozen(tx, session.id));
+  const { getSessionBoard } = await import("../src/server/modules/sessions/queries");
+  const lockedBoard = await getSessionBoard(group.id, session.id);
+  check("lista do jogador sinaliza reentrada bloqueada depois do apito", lockedBoard?.removedReentryLocked === true);
+  try {
+    await sessions.respondToSession(viewer(players[7]), session.id, "CONFIRM");
+    check("removido não reconfirma depois do apito", false);
+  } catch (error) {
+    const removed = await tx.sessionRegistration.findUniqueOrThrow({ where: { id: reg.id } });
+    check(
+      "removido não reconfirma depois do apito",
+      error instanceof UserFacingError && error.message.includes("partidas já começaram") && removed.status === "REMOVED",
+    );
+  }
 
   const replay = await matches.kickoffMatchWithTeams(adminViewer, session.id, {
     operationId: kickOp,
@@ -667,6 +680,12 @@ async function dbScenario(
   check("segunda partida finalizada", finished2.status === "FINISHED");
 
   const ended = await sessions.endGameSession(adminViewer, session.id);
+  try {
+    await sessions.respondToSession(viewer(players[7]), session.id, "CONFIRM");
+    check("removido não reconfirma em sessão encerrada", false);
+  } catch (error) {
+    check("removido não reconfirma em sessão encerrada", error instanceof UserFacingError && error.message.includes("já terminou"));
+  }
   check("encerrar sessão grava finishedAt", !ended.alreadyFinished && !!ended.finishedAt);
 
   const sessionRow = await tx.gameSession.findUniqueOrThrow({
