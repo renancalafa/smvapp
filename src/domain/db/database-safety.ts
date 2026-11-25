@@ -123,6 +123,76 @@ export function resolveLocalMigrateUrl(env: EnvBag = process.env): {
   return { url: databaseUrl, identity: databaseIdentity };
 }
 
+const productionConnectionParams = new Set([
+  "sslmode", "channel_binding", "connect_timeout", "connection_limit",
+  "pool_timeout", "socket_timeout", "application_name", "schema", "pgbouncer", "options",
+]);
+const neonEndpointHost = /^ep-[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*\.neon\.tech$/;
+const muralMappingOption = "-c smv.mural_timestamp_mapping=";
+
+function readProductionConnection(
+  connectionString: string,
+  label: "DATABASE_URL" | "DIRECT_URL",
+): DatabaseIdentity & { endpoint: string; schema: string } {
+  const invalid = () => new DatabaseSafetyError(label + " inválida ou ambígua para migração de produção.");
+  let url: URL;
+  let database: string;
+  try {
+    url = new URL(connectionString);
+    database = decodeURIComponent(url.pathname.slice(1));
+  } catch {
+    throw invalid();
+  }
+
+  const host = url.hostname.toLowerCase();
+  if (isLoopbackHost(host)) {
+    throw new DatabaseSafetyError(label + " de produção recusou loopback.");
+  }
+  if (
+    !["postgres:", "postgresql:"].includes(url.protocol) ||
+    /[\s\\]/.test(connectionString) ||
+    !neonEndpointHost.test(host) ||
+    (url.port && url.port !== "5432") ||
+    url.hash ||
+    !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(database)
+  ) {
+    throw invalid();
+  }
+
+  const seen = new Set<string>();
+  for (const [key] of url.searchParams) {
+    if (!productionConnectionParams.has(key) || seen.has(key)) throw invalid();
+    seen.add(key);
+  }
+  const schema = url.searchParams.get("schema") ?? "public";
+  const pgbouncer = url.searchParams.get("pgbouncer");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(schema) || (pgbouncer !== null && !["true", "false"].includes(pgbouncer))) {
+    throw invalid();
+  }
+
+  const options = url.searchParams.get("options");
+  if (options !== null) {
+    // Preserve the rehearsed Mural mapping while rejecting endpoint and startup overrides.
+    const mapping = options.slice(muralMappingOption.length);
+    if (!options.startsWith(muralMappingOption) || /[\s\\]/.test(mapping)) throw invalid();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(mapping);
+    } catch {
+      throw invalid();
+    }
+    if (!Array.isArray(parsed)) throw invalid();
+  }
+
+  const [endpointLabel, ...domain] = host.split(".");
+  const directLabel = endpointLabel.replace(/-pooler$/, "");
+  if (directLabel === "ep" || directLabel.endsWith("-pooler")) throw invalid();
+  if (label === "DIRECT_URL" && (directLabel !== endpointLabel || pgbouncer === "true")) {
+    throw new DatabaseSafetyError("DIRECT_URL de produção deve usar um endpoint Neon direto, sem pooler.");
+  }
+  return { host, database, endpoint: [directLabel, ...domain].join("."), schema };
+}
+
 /**
  * Migração de produção: alvo explícito + segunda flag de aprovação.
  * Flags de ambiente NÃO são fronteira de segurança — só evitam acidentes operacionais.
@@ -145,35 +215,21 @@ export function resolveProductionMigrateUrl(env: EnvBag = process.env): {
   }
 
   const directUrl = nonEmptyEnv(env.DIRECT_URL);
+  if (!directUrl) {
+    throw new DatabaseSafetyError("DIRECT_URL direta é obrigatória para migração de produção.");
+  }
   const databaseUrl = nonEmptyEnv(env.DATABASE_URL);
-  const chosen = directUrl ?? databaseUrl;
-  if (!chosen) {
-    throw new DatabaseSafetyError("DIRECT_URL (preferível) ou DATABASE_URL é obrigatória para migração de produção.");
+  if (!databaseUrl) {
+    throw new DatabaseSafetyError("DATABASE_URL é obrigatória para validar o destino de produção.");
   }
 
-  const identity = readDatabaseIdentity(chosen);
-  if (!identity) {
-    throw new DatabaseSafetyError("URL de migração de produção inválida ou incompleta.");
-  }
-  if (isLoopbackHost(identity.host)) {
-    throw new DatabaseSafetyError(
-      `Migração de produção recusou loopback (${formatDatabaseIdentity(identity)}). Use o banco de produção aprovado.`,
-    );
-  }
-  if (directUrl && databaseUrl) {
-    const databaseIdentity = readDatabaseIdentity(databaseUrl);
-    if (!databaseIdentity) {
-      throw new DatabaseSafetyError("DATABASE_URL de produção inválida.");
-    }
-    // Pooler vs direct podem diferir no hostname (-pooler); o nome do database deve bater.
-    if (databaseIdentity.database !== identity.database) {
-      throw new DatabaseSafetyError(
-        `DATABASE_URL e DIRECT_URL discordam no nome do banco (${databaseIdentity.database} vs ${identity.database}).`,
-      );
-    }
+  const { host, database, endpoint, schema } = readProductionConnection(directUrl, "DIRECT_URL");
+  const application = readProductionConnection(databaseUrl, "DATABASE_URL");
+  if (application.endpoint !== endpoint || application.database !== database || application.schema !== schema) {
+    throw new DatabaseSafetyError("DATABASE_URL e DIRECT_URL devem usar o mesmo endpoint Neon, banco e schema.");
   }
 
-  return { url: chosen, identity };
+  return { url: directUrl, identity: { host, database } };
 }
 
 export function resolveMigrateUrl(env: EnvBag = process.env): {

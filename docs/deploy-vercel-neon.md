@@ -126,7 +126,7 @@ npx prisma migrate deploy
 npx prisma migrate status
 ```
 
-`prisma.config.ts` falha fechado em `migrate`/`db *` sem alvo válido. Com `SMV_DB_TARGET=production` exige também `SMV_ALLOW_PRODUCTION_MIGRATE=I_UNDERSTAND` e recusa loopback. Confirme as migrations aplicadas. **Não** use `migrate reset` / `db push` em produção.
+`prisma.config.ts` falha fechado em `migrate`/`db *` sem alvo válido. Com `SMV_DB_TARGET=production` exige também `SMV_ALLOW_PRODUCTION_MIGRATE=I_UNDERSTAND` e exige `DIRECT_URL` direta e `DATABASE_URL` no mesmo endpoint Neon, banco e schema. A verificação aceita a diferença do sufixo `-pooler` apenas em `DATABASE_URL`. Confirme as migrations aplicadas. **Não** use `migrate reset` / `db push` em produção.
 
 ### 4. Bootstrap do primeiro ADMIN (banco vazio)
 

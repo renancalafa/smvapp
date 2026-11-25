@@ -115,26 +115,56 @@ expectThrow(
   SMV_ALLOW_PRODUCTION_MIGRATE_ENV,
 );
 
-{
-  const resolved = resolveProductionMigrateUrl({
-    [SMV_DB_TARGET_ENV]: "production",
-    [SMV_ALLOW_PRODUCTION_MIGRATE_ENV]: PRODUCTION_WRITE_APPROVAL,
-    DIRECT_URL: neonDirect,
-    DATABASE_URL: neonPooler,
-  });
-  check("produção autorizada aceita Neon", resolved.identity.database === "neondb");
-}
+const productionEnv = {
+  [SMV_DB_TARGET_ENV]: "production",
+  [SMV_ALLOW_PRODUCTION_MIGRATE_ENV]: PRODUCTION_WRITE_APPROVAL,
+  DIRECT_URL: neonDirect,
+  DATABASE_URL: neonPooler,
+};
+const migrateDeploy = ["node", "prisma", "migrate", "deploy"];
 
-expectThrow(
-  "produção autorizada recusa loopback",
-  () =>
-    resolveProductionMigrateUrl({
-      [SMV_DB_TARGET_ENV]: "production",
-      [SMV_ALLOW_PRODUCTION_MIGRATE_ENV]: PRODUCTION_WRITE_APPROVAL,
-      DIRECT_URL: localUrl,
-    }),
-  "loopback",
+check(
+  "produção seleciona DIRECT_URL com DATABASE_URL pooled correspondente",
+  resolvePrismaCliDatasourceUrl(productionEnv, migrateDeploy) === neonDirect,
 );
+check(
+  "produção aceita o mesmo endpoint direto no DATABASE_URL",
+  resolveProductionMigrateUrl({ ...productionEnv, DATABASE_URL: neonDirect }).url === neonDirect,
+);
+
+const mappingOptions = encodeURIComponent('-c smv.mural_timestamp_mapping=[{"utc_instant":"2026-11-25T12:00:00.000Z"}]');
+const mappedDirect = neonDirect + "&options=" + mappingOptions;
+check(
+  "produção preserva o parâmetro de mapeamento revisado do Mural",
+  resolvePrismaCliDatasourceUrl({ ...productionEnv, DIRECT_URL: mappedDirect }, migrateDeploy) === mappedDirect,
+);
+
+for (const [name, overrides, hint] of [
+  ["DIRECT_URL ausente", { DIRECT_URL: undefined }, "DIRECT_URL"],
+  ["DIRECT_URL em branco", { DIRECT_URL: "   " }, "DIRECT_URL"],
+  ["DATABASE_URL ausente", { DATABASE_URL: undefined }, "DATABASE_URL"],
+  ["DIRECT_URL pooled", { DIRECT_URL: neonPooler }, "pooler"],
+  ["DIRECT_URL com PgBouncer", { DIRECT_URL: neonDirect + "&pgbouncer=true" }, "pooler"],
+  ["endpoint diferente", { DATABASE_URL: neonPooler.replace("ep-example", "ep-other") }, "mesmo endpoint"],
+  ["região diferente", { DATABASE_URL: neonPooler.replace("sa-east-1", "us-east-1") }, "mesmo endpoint"],
+  ["banco diferente", { DATABASE_URL: neonPooler.replace("/neondb", "/otherdb") }, "banco"],
+  ["schema diferente", { DIRECT_URL: neonDirect + "&schema=other" }, "schema"],
+  ["endpoint não Neon", { DIRECT_URL: neonDirect.replace(".neon.tech", ".invalid") }, "DIRECT_URL"],
+  ["loopback", { DIRECT_URL: localUrl }, "loopback"],
+  ["host sobrescrito", { DIRECT_URL: neonDirect + "&host=ep-secret.neon.tech" }, "DIRECT_URL"],
+  ["parâmetro repetido", { DIRECT_URL: neonDirect + "&sslmode=require" }, "DIRECT_URL"],
+  ["roteamento em options", { DIRECT_URL: neonDirect + "&options=endpoint%3Dep-secret" }, "DIRECT_URL"],
+  ["options adicionais ao mapeamento", { DIRECT_URL: mappedDirect + "%20-c%20role%3Dsecret" }, "DIRECT_URL"],
+  ["porta fora do padrão", { DIRECT_URL: neonDirect.replace(".tech/", ".tech:5433/") }, "DIRECT_URL"],
+  ["caminho com múltiplos segmentos", { DIRECT_URL: neonDirect.replace("/neondb", "/neondb/extra") }, "DIRECT_URL"],
+  ["codificação inválida no banco", { DIRECT_URL: neonDirect.replace("/neondb", "/%ZZ") }, "DIRECT_URL"],
+] as const) {
+  expectThrow(
+    "produção rejeita " + name,
+    () => resolvePrismaCliDatasourceUrl({ ...productionEnv, ...overrides }, migrateDeploy),
+    hint,
+  );
+}
 
 expectThrow(
   "requireLocalDatabaseUrl rejeita Neon",
