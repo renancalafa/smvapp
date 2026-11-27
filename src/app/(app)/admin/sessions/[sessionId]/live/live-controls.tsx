@@ -34,7 +34,6 @@ import {
   pauseMatchAction,
   resumeMatchAction,
   substituteMatchPlayerAction,
-  substituteSessionTeamPlayerAction,
   voidMatchEventAction,
   type MatchActionState,
 } from "@/server/modules/matches/actions";
@@ -43,7 +42,7 @@ import { isOperatorBridgeStale, resolveOperatorLiveMatch } from "@/domain/live/o
 import { activeMatchPlayers } from "@/domain/match/lineup";
 import { GoalRegistrationPanel } from "./goal-registration-panel";
 import { PlayerEventPanel } from "./player-event-panel";
-import { useRouter } from "next/navigation";
+import { carryoverReason, type ReplacementEdit } from "@/domain/match/replacements";
 
 function newOperationId(): string {
   return crypto.randomUUID();
@@ -152,13 +151,12 @@ function PreKickoffAdmin({
   board: LiveBoard;
   onKickoff: (match: MatchView) => void;
 }) {
-  const router = useRouter();
   const seed = defaultPair(board);
   const [teamAId, setTeamAId] = useState(seed?.teamAId ?? "");
   const [teamBId, setTeamBId] = useState(seed?.teamBId ?? "");
   const [picking, setPicking] = useState<"A" | "B" | null>(null);
   const [selectedPlayer, setSelectedPlayer] = useState<ScoreboardPlayer | null>(null);
-  const [subOutMemberId, setSubOutMemberId] = useState<string | null>(null);
+  const [edits, setEdits] = useState<ReplacementEdit[]>([]);
   const [state, action, pending] = useActionState(kickoffMatchWithTeamsAction, undefined);
   const operationId = useOperationId(state);
 
@@ -193,6 +191,21 @@ function PreKickoffAdmin({
     ...(board.rostersByTeamId[teamAId] ?? []),
     ...(board.rostersByTeamId[teamBId] ?? []),
   ];
+  const matchup = [teamAId, teamBId];
+  const available = board.participants.filter((player) => player.eligible);
+  const carried = board.priorReplacements.filter((row) => {
+    const incoming = available.find((player) => player.memberId === row.inMemberId);
+    return !carryoverReason(row, board.previousWinnerId, matchup, incoming?.homeTeamId ?? null, Boolean(incoming));
+  });
+  function replacementFor(memberId: string) {
+    const edit = edits.find((row) => row.outMemberId === memberId);
+    return edit ? edit.inMemberId : carried.find((row) => row.outMemberId === memberId)?.inMemberId ?? null;
+  }
+  const selectedReplacement = selectedPlayer ? replacementFor(selectedPlayer.memberId) : null;
+  const replacementCandidates = available.filter((player) =>
+    (!player.homeTeamId || !matchup.includes(player.homeTeamId)) &&
+    !players.some((slot) => slot.memberId !== selectedPlayer?.memberId && replacementFor(slot.memberId) === player.memberId),
+  );
   const candidates = playableTeams(board).filter(
     (team) => team.id !== (picking === "A" ? teamBId : teamAId),
   );
@@ -215,7 +228,7 @@ function PreKickoffAdmin({
           awaitingKickoff
           teamsEditable
           selectedTeamSide={picking}
-          selectedPlayerId={selectedPlayer?.memberId ?? subOutMemberId}
+          selectedPlayerId={selectedPlayer?.memberId}
           onTeamClick={(side) => setPicking(side)}
           onPlayerClick={(player) => {
             setPicking(null);
@@ -240,6 +253,20 @@ function PreKickoffAdmin({
           <input type="hidden" name="teamAId" value={teamAId} />
           <input type="hidden" name="teamBId" value={teamBId} />
           <input type="hidden" name="operationId" value={operationId} />
+          {edits.map((edit) => (
+            <input key={edit.outMemberId} type="hidden" name="replacement"
+              value={`${edit.teamId}:${edit.outMemberId}:${edit.inMemberId ?? ""}`} />
+          ))}
+          {players.map((slot) => {
+            const incoming = available.find((player) => player.memberId === replacementFor(slot.memberId));
+            if (incoming) return <p key={slot.memberId} className={darkMutedXs}>
+              {playerOptionLabel(incoming)} substitui {playerOptionLabel(slot)} · {teamName(board, slot.teamId)}
+            </p>;
+            if (!available.some((player) => player.memberId === slot.memberId)) {
+              return <p key={slot.memberId} className={darkMutedXs}>{playerOptionLabel(slot)} · vaga sem substituto</p>;
+            }
+            return null;
+          })}
           <button
             type="submit"
             disabled={pending || teamAId === teamBId}
@@ -258,167 +285,35 @@ function PreKickoffAdmin({
           onSelect={(teamId) => {
             if (picking === "A") setTeamAId(teamId);
             else setTeamBId(teamId);
+            setEdits([]);
+            setSelectedPlayer(null);
             setPicking(null);
           }}
           onClose={() => setPicking(null)}
         />
       )}
       {selectedPlayer && (
-        <PreKickoffPlayerSheet
-          player={selectedPlayer}
-          onClose={() => setSelectedPlayer(null)}
-          onSubstitute={() => {
-            setSubOutMemberId(selectedPlayer.memberId);
-            setSelectedPlayer(null);
-          }}
-        />
+        <section className={darkInset}>
+          <label className={darkLabel}>
+            Substituto para {playerOptionLabel(selectedPlayer)}
+            <select className={darkControl} value={selectedReplacement ?? ""} onChange={(event) => {
+              const inMemberId = event.target.value || null;
+              setEdits((current) => [
+                ...current.filter((row) => row.outMemberId !== selectedPlayer.memberId),
+                { teamId: selectedPlayer.teamId, outMemberId: selectedPlayer.memberId, inMemberId },
+              ]);
+            }}>
+              <option value="">Sem substituto</option>
+              {replacementCandidates.map((player) => (
+                <option key={player.memberId} value={player.memberId}>
+                  {playerOptionLabel(player)}{player.homeTeamName ? ` · ${player.homeTeamName}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className={darkBtnSecondary} onClick={() => setSelectedPlayer(null)}>Fechar</button>
+        </section>
       )}
-      {subOutMemberId && (
-        <SessionTeamSubstitutionForm
-          sessionId={board.sessionId}
-          outMemberId={subOutMemberId}
-          rosterPlayers={players}
-          participants={board.participants}
-          onClose={() => setSubOutMemberId(null)}
-          onDone={() => {
-            setSubOutMemberId(null);
-            router.refresh();
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-function PreKickoffPlayerSheet({
-  player,
-  onClose,
-  onSubstitute,
-}: {
-  player: ScoreboardPlayer;
-  onClose: () => void;
-  onSubstitute: () => void;
-}) {
-  const label = player.nickname ? `${player.name} (${player.nickname})` : player.name;
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 sm:items-center"
-      role="dialog"
-      aria-modal="true"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div className={`flex w-full max-w-md flex-col gap-3 p-4 shadow-lg ${darkCard}`}>
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <p className={darkTitleMd}>{label}</p>
-            <p className={darkMuted}>Antes do apito</p>
-          </div>
-          <button type="button" onClick={onClose} className="min-h-10 min-w-10 text-white/55" aria-label="Fechar">
-            ✕
-          </button>
-        </div>
-        <button
-          type="button"
-          onClick={onSubstitute}
-          className="min-h-12 rounded-xl border border-smv-gold/40 bg-smv-gold/10 px-3 text-left text-sm font-semibold text-smv-gold-bright hover:bg-smv-gold/20"
-        >
-          Substituir jogador
-        </button>
-        <button type="button" onClick={onClose} className={darkBtnSecondary}>
-          Cancelar
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function SessionTeamSubstitutionForm({
-  sessionId,
-  outMemberId,
-  rosterPlayers,
-  participants,
-  onClose,
-  onDone,
-}: {
-  sessionId: string;
-  outMemberId: string;
-  rosterPlayers: ScoreboardPlayer[];
-  participants: SessionParticipantOption[];
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [inMemberId, setInMemberId] = useState("");
-  const [state, action, pending] = useActionState(substituteSessionTeamPlayerAction, undefined);
-  const outgoing = rosterPlayers.find((player) => player.memberId === outMemberId) ?? null;
-  const onFieldIds = new Set(rosterPlayers.map((player) => player.memberId));
-  const incomingCandidates = participants.filter((player) => !onFieldIds.has(player.memberId));
-
-  useEffect(() => {
-    if (state?.status === "done") onDone();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally [state]
-  }, [state]);
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 sm:items-center"
-      role="dialog"
-      aria-modal="true"
-      onClick={(event) => {
-        if (pending) return;
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <form
-        action={action}
-        className={`flex w-full max-w-md flex-col gap-4 p-4 shadow-lg ${darkCard}`}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <input type="hidden" name="sessionId" value={sessionId} />
-        <input type="hidden" name="outMemberId" value={outMemberId} />
-        <input type="hidden" name="inMemberId" value={inMemberId} />
-        <div>
-          <p className={darkTitleMd}>Substituir na escalação</p>
-          <p className={darkMuted}>Altera o time oficial da noite (pré-apito).</p>
-        </div>
-        <div className={darkInset}>
-          <p className={darkMutedXs}>Quem sai</p>
-          <p className="mt-1 text-sm font-semibold text-smv-cream">
-            {outgoing ? playerOptionLabel(outgoing) : "Jogador não está mais na escalação"}
-          </p>
-        </div>
-        <label className={darkLabel}>
-          Quem entra
-          <select
-            value={inMemberId}
-            onChange={(event) => setInMemberId(event.target.value)}
-            disabled={pending || !outgoing}
-            className={darkControl}
-          >
-            <option value="">Selecione…</option>
-            {incomingCandidates.map((player) => (
-              <option key={player.memberId} value={player.memberId}>
-                {playerOptionLabel(player)}
-                {player.homeTeamName ? ` · ${player.homeTeamName}` : " · sem time"}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p className={darkMutedXs}>
-          Troca 1:1 na escalação oficial da noite. Scouts de partidas já finalizadas não mudam.
-        </p>
-        {state?.status === "error" && <p className={darkAlertError}>{state.error}</p>}
-        {state?.status === "done" && <p className={darkAlertSuccess}>{state.message}</p>}
-        <div className="grid grid-cols-2 gap-2">
-          <button type="button" onClick={onClose} disabled={pending} className={darkBtnSecondary}>
-            Cancelar
-          </button>
-          <button type="submit" disabled={pending || !inMemberId} className={darkBtnPrimary}>
-            {pending ? "Substituindo…" : "Confirmar"}
-          </button>
-        </div>
-      </form>
     </div>
   );
 }
@@ -653,7 +548,7 @@ function SubstitutionForm({
       : match.teamB
     : null;
   const incomingCandidates = participants.filter((player) => {
-    if (activeIds.has(player.memberId)) return false;
+    if (!player.eligible || activeIds.has(player.memberId)) return false;
     if (!affectedTeam) return true;
     const prior = match.players.find((row) => row.memberId === player.memberId);
     // Reentrada só no mesmo lado da 1ª aparição.

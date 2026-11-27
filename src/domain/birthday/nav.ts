@@ -1,3 +1,5 @@
+import type { GameSessionStatus } from "@/generated/prisma/enums";
+
 /**
  * Pure helpers for celebrant-only Panela navigation.
  * Visibility and attention are derived from draft workflow — never invent CTAs.
@@ -5,6 +7,7 @@
 
 export type CelebrantPanelaDraftCandidate = {
   sessionId: string;
+  sessionStatus: GameSessionStatus;
   status: string;
   selectionWindowOpen: boolean;
   viewerConfirmed: boolean;
@@ -41,13 +44,17 @@ function priorityScore(draft: CelebrantPanelaDraftCandidate): number {
 }
 
 /**
- * Pick the single best draft for the nav link among non-cancelled candidates
- * where the viewer is a celebrant.
+ * Pick the best non-cancelled draft for a celebrant in a nonterminal session.
  */
 export function chooseCelebrantPanelaNav(
   drafts: readonly CelebrantPanelaDraftCandidate[],
 ): CelebrantPanelaNavChoice | null {
-  const eligible = drafts.filter((d) => d.status !== "CANCELLED");
+  const eligible = drafts.filter(
+    (d) =>
+      d.status !== "CANCELLED" &&
+      d.sessionStatus !== "FINISHED" &&
+      d.sessionStatus !== "CANCELLED",
+  );
   if (eligible.length === 0) return null;
 
   const ranked = [...eligible].sort((a, b) => {

@@ -1,6 +1,7 @@
 // Regressão das regras de destaque da navegação mobile (5 itens + Mais).
 //
 //   npm run check:mobile-nav
+import { readFileSync } from "node:fs";
 import {
   ADMIN_SUBNAV,
   isAdminSectionPath,
@@ -42,16 +43,19 @@ check(
     !isMaisNavActive("/panela/abc"),
 );
 check("mais ativo no path /mural/", isMaisNavActive("/mural/abc"));
+const appSource = (file: string) =>
+  readFileSync(new URL(`../src/app/(app)/${file}`, import.meta.url), "utf8");
+const layout = appSource("layout.tsx");
+const appNav = appSource("app-nav.tsx");
+const moreSheet = appSource("mobile-more-sheet.tsx");
 check(
-  "panela imediatamente após início na ordem desktop/mobile",
-  (() => {
-    const items = [
-      { href: "/", label: "Início" },
-      { href: "/panela/x", label: "Panela" },
-      { href: "/rodada", label: "Rodada" },
-    ];
-    return items[0]?.href === "/" && items[1]?.label === "Panela";
-  })(),
+  "desktop and Mais use the same eligible Panela item",
+  /const mobileItemsFull[^]*?\.\.\.\(panelaItem \? \[panelaItem\] : \[\]\)/.test(layout) &&
+    /const desktopItemsFull[^]*?\.\.\.\(panelaItem \? \[panelaItem\] : \[\]\)/.test(layout) &&
+    appNav.includes('items.find((item) => item.icon === "panela")') &&
+    appNav.includes('items.filter((item) => item.icon !== "panela")') &&
+    appNav.includes("panela={panela}") &&
+    /\{panela \? \([^]*?href=\{panela.href\}/.test(moreSheet),
 );
 check(
   "submenu admin: seção e itens",

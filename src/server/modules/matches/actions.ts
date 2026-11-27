@@ -18,20 +18,15 @@ import {
   setPenaltyWinner,
   startMatchClock,
   substituteMatchPlayer,
-  substituteSessionTeamPlayer,
   voidMatchEvent,
 } from "./service";
+import type { ReplacementEdit } from "@/domain/match/replacements";
 import type { MatchView } from "./view";
 
 export type MatchActionState =
   | { status: "error"; error: string }
   | { status: "conflict"; error: string; current: unknown }
   | { status: "done"; message: string; match?: MatchView }
-  | undefined;
-
-export type SessionRosterActionState =
-  | { status: "error"; error: string }
-  | { status: "done"; message: string }
   | undefined;
 
 const UNEXPECTED = "Não foi possível concluir agora. Tente novamente em instantes.";
@@ -54,6 +49,17 @@ function readVersion(formData: FormData): number | null {
   const raw = formText(formData, "expectedVersion");
   if (!/^\d+$/.test(raw)) return null;
   return Number(raw);
+}
+
+function readReplacementEdits(formData: FormData): ReplacementEdit[] {
+  return formData.getAll("replacement").map((value) => {
+    const [teamId, outMemberId, incoming, extra] = typeof value === "string" ? value.split(":") : [];
+    if (!teamId || !outMemberId || incoming === undefined || extra !== undefined ||
+        !isUuid(teamId) || !isUuid(outMemberId) || (incoming !== "" && !isUuid(incoming))) {
+      throw new UserFacingError("Substituição inválida.");
+    }
+    return { teamId, outMemberId, inMemberId: incoming || null };
+  });
 }
 
 export async function confirmMatchTeamsAction(
@@ -107,6 +113,7 @@ export async function startMatchClockAction(
     const match = await startMatchClock(viewer, sessionId, {
       matchId,
       expectedVersion,
+      replacements: readReplacementEdits(formData),
       operationId: readOperationId(formData),
     });
     refresh();
@@ -144,6 +151,7 @@ export async function kickoffMatchWithTeamsAction(
   const viewer = await requireMatchOperatorAction(sessionId);
   try {
     const match = await kickoffMatchWithTeams(viewer, sessionId, {
+      replacements: readReplacementEdits(formData),
       operationId: readOperationId(formData),
       expectedSequence,
       teamAId,
@@ -316,28 +324,6 @@ export async function substituteMatchPlayerAction(
 }
 
 /** Pré-apito: troca SessionTeamPlayer (escalação da noite). */
-export async function substituteSessionTeamPlayerAction(
-  _previous: SessionRosterActionState,
-  formData: FormData,
-): Promise<SessionRosterActionState> {
-  const sessionId = formText(formData, "sessionId");
-  const outMemberId = formText(formData, "outMemberId");
-  const inMemberId = formText(formData, "inMemberId");
-  if (!isUuid(sessionId) || !isUuid(outMemberId) || !isUuid(inMemberId)) {
-    return { status: "error", error: "Requisição inválida." };
-  }
-  const viewer = await requireMatchOperatorAction(sessionId);
-  try {
-    await substituteSessionTeamPlayer(viewer, sessionId, { outMemberId, inMemberId });
-    refresh();
-    return { status: "done", message: "Escalação da noite atualizada." };
-  } catch (error) {
-    if (error instanceof UserFacingError) return { status: "error", error: error.message };
-    console.error("substituteSessionTeamPlayerAction", error);
-    return { status: "error", error: UNEXPECTED };
-  }
-}
-
 export async function setPenaltyWinnerAction(
   _previous: MatchActionState,
   formData: FormData,

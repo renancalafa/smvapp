@@ -402,9 +402,10 @@ function uiHelperChecks() {
       }),
   );
 
-  const nav = chooseCelebrantPanelaNav([
+  const candidates = [
     {
       sessionId: "old-final",
+      sessionStatus: "FINISHED",
       status: "FINALIZED",
       selectionWindowOpen: false,
       viewerConfirmed: true,
@@ -412,6 +413,7 @@ function uiHelperChecks() {
     },
     {
       sessionId: "needs-action",
+      sessionStatus: "OPEN",
       status: "BUILDING",
       selectionWindowOpen: true,
       viewerConfirmed: false,
@@ -419,12 +421,24 @@ function uiHelperChecks() {
     },
     {
       sessionId: "submitted",
+      sessionStatus: "OPEN",
       status: "SUBMITTED",
       selectionWindowOpen: false,
       viewerConfirmed: true,
       updatedAtMs: 200,
     },
-  ]);
+  ] as const;
+  const [historical, active, submitted] = candidates;
+  const finalizedOpen = { ...historical, sessionId: "finalized-open", sessionStatus: "OPEN" } as const;
+  const cancelled = { ...active, sessionId: "cancelled", sessionStatus: "CANCELLED" } as const;
+  const nav = chooseCelebrantPanelaNav(candidates);
+  check("open active Panela is visible", chooseCelebrantPanelaNav([active])?.sessionId === active.sessionId);
+  check("open finalized Panela is visible alongside history", chooseCelebrantPanelaNav([historical, finalizedOpen])?.sessionId === finalizedOpen.sessionId);
+  check("finished Panela is hidden", chooseCelebrantPanelaNav([historical]) === null);
+  check("cancelled session Panela is hidden even with pending attention", chooseCelebrantPanelaNav([cancelled]) === null);
+  check("only historical Panelas are hidden", chooseCelebrantPanelaNav([historical, cancelled]) === null);
+  check("terminal sessions cannot outrank an eligible Panela", chooseCelebrantPanelaNav([historical, cancelled, submitted])?.sessionId === submitted.sessionId);
+  check("cancelled Panela draft stays hidden in an open session", chooseCelebrantPanelaNav([{ ...active, status: "CANCELLED" }]) === null);
   check("nav prioriza ação pendente", nav?.sessionId === "needs-action" && nav.attention === true);
   check(
     "nav href /panela/:id",

@@ -236,38 +236,6 @@ async function dbScenario(
   const outPlayer = players[0]!;
   const teammate = players[1]!;
   const loanPlayer = players[4]!; // Time 3 — empréstimo
-  const preKickIncoming = players[6]!; // Time 4 — entra na escalação da noite
-
-  // Pré-apito: troca SessionTeamPlayer (1:1); Draw não muda.
-  await matches.substituteSessionTeamPlayer(adminViewer, session.id, {
-    outMemberId: outPlayer.id,
-    inMemberId: preKickIncoming.id,
-  });
-  const nightAfterPre = await tx.sessionTeamPlayer.findMany({
-    where: { gameSessionId: session.id },
-    select: { memberId: true, sessionTeamId: true },
-  });
-  check(
-    "pré-apito: titular sai da escalação da noite",
-    !nightAfterPre.some((row) => row.memberId === outPlayer.id),
-  );
-  check(
-    "pré-apito: entrante assume o time do titular",
-    nightAfterPre.some((row) => row.memberId === preKickIncoming.id && row.sessionTeamId === team1.id),
-  );
-  // Restaura escalação original para o restante do fluxo de partida.
-  await matches.substituteSessionTeamPlayer(adminViewer, session.id, {
-    outMemberId: preKickIncoming.id,
-    inMemberId: outPlayer.id,
-  });
-  check(
-    "pré-apito: restauração 1:1 da escalação",
-    (await tx.sessionTeamPlayer.findFirst({
-      where: { gameSessionId: session.id, memberId: outPlayer.id },
-      select: { sessionTeamId: true },
-    }))?.sessionTeamId === team1.id,
-  );
-
   let match = await matches.kickoffMatchWithTeams(adminViewer, session.id, {
     operationId: randomUUID(),
     expectedSequence: 1,
@@ -552,18 +520,109 @@ async function dbScenario(
   });
 
   // Titular que saiu na 1ª volta na escalação oficial do time 1.
-  const third = await matches.kickoffMatchWithTeams(adminViewer, session.id, {
+  const kickoff = {
     operationId: randomUUID(),
     expectedSequence: 3,
     teamAId: team1.id,
     teamBId: team2.id,
+    replacements: [{ teamId: team1.id, outMemberId: outPlayer.id, inMemberId: loanPlayer.id }],
+  };
+  const third = await matches.kickoffMatchWithTeams(adminViewer, session.id, kickoff);
+  const replay = await matches.kickoffMatchWithTeams(adminViewer, session.id, kickoff);
+  check("pré-apito temporário e retry", replay.id === third.id &&
+    third.players.some((row) => row.memberId === loanPlayer.id && row.teamId === team1.id) &&
+    !third.players.some((row) => row.memberId === outPlayer.id));
+  const roster = await tx.sessionTeamPlayer.findMany({ where: { gameSessionId: session.id } });
+  check("escalações oficiais preservadas", roster.length === 8 &&
+    roster.some((row) => row.memberId === outPlayer.id && row.sessionTeamId === team1.id) &&
+    roster.some((row) => row.memberId === loanPlayer.id && row.sessionTeamId === team3.id));
+
+  async function win(match: Awaited<ReturnType<typeof matches.kickoffMatchWithTeams>>) {
+    const scored = await matches.recordMatchEvent(adminViewer, session.id, {
+      matchId: match.id, expectedVersion: match.version, operationId: randomUUID(),
+      type: "GOAL", memberId: teammate.id,
+    });
+    await matches.finishMatch(adminViewer, session.id, {
+      matchId: scored.id, expectedVersion: scored.version, operationId: randomUUID(),
+      expectedScoreA: scored.scoreA, expectedScoreB: scored.scoreB,
+    });
+  }
+  await win(third);
+  const draft = await matches.confirmMatchTeams(adminViewer, session.id, {
+    operationId: randomUUID(), expectedSequence: 4, teamAId: team1.id, teamBId: team4.id,
   });
-  const thirdActive = activeMatchPlayers(third.players);
-  check(
-    "próxima partida restaura escalação oficial (titular de volta)",
-    thirdActive.some((player) => player.memberId === outPlayer.id && player.teamId === team1.id) &&
-      !thirdActive.some((player) => player.memberId === loanPlayer.id),
-  );
+  const scout = viewer(players[7]!);
+  await tx.sessionScout.create({
+    data: { gameSessionId: session.id, userId: scout.user.id, assignedByUserId: adminViewer.user.id },
+  });
+  const splitKickoff = {
+    matchId: draft.id, expectedVersion: draft.version, operationId: randomUUID(),
+  };
+  const fourth = await matches.startMatchClock(scout, session.id, splitKickoff);
+  const splitReplay = await matches.startMatchClock(scout, session.id, splitKickoff);
+  check("authorized scout can start and retry split kickoff", splitReplay.id === fourth.id);
+  check("vencedor mantém substituto no apito separado",
+    fourth.players.some((row) => row.memberId === loanPlayer.id && row.teamId === team1.id));
+  await win(fourth);
+  const { resolveLineup } = await import("../src/server/modules/matches/replacements");
+  const previous = {
+    id: fourth.id, teamAId: team1.id, teamBId: team4.id,
+    scoreA: 1, scoreB: 0, penaltyWinnerTeamId: null,
+  };
+  const lineupAt = new Date();
+  const alternate = players[2]!;
+  const slot = { teamId: team1.id, outMemberId: outPlayer.id };
+  const changed = await resolveLineup(tx, session.id, [team1.id, team4.id], lineupAt, previous,
+    [{ ...slot, inMemberId: alternate.id }]);
+  check("operator can supersede a carried replacement",
+    changed.active[0]?.inMemberId === alternate.id && changed.changes.some((c) => c.reason === "SUPERSEDED"));
+  const cancelled = await resolveLineup(tx, session.id, [team1.id, team4.id], lineupAt, previous,
+    [{ ...slot, inMemberId: null }]);
+  check("operator can cancel a carried replacement",
+    !cancelled.active.length && cancelled.changes.some((c) => c.reason === "CANCELLED"));
+  const rotated = await resolveLineup(tx, session.id, [team1.id, team4.id], lineupAt, { ...previous, scoreA: 0, scoreB: 1 });
+  check("losing destination expires even if manually selected again",
+    !rotated.active.length && rotated.changes.some((c) => c.reason === "DESTINATION_ROTATED"));
+  const registration = await tx.sessionRegistration.findFirstOrThrow({
+    where: { gameSessionId: session.id, memberId: loanPlayer.id },
+  });
+  await tx.sessionRegistration.update({ where: { id: registration.id }, data: { attendance: "ABSENT" } });
+  const ineligible = await resolveLineup(tx, session.id, [team1.id, team4.id], lineupAt, previous);
+  check("ineligible replacement expires",
+    !ineligible.active.length && ineligible.changes.some((c) => c.reason === "SUBSTITUTE_INELIGIBLE"));
+  await tx.sessionRegistration.update({ where: { id: registration.id }, data: { attendance: registration.attendance } });
+  try {
+    await resolveLineup(tx, session.id, [team1.id, team3.id], lineupAt, previous, [{ ...slot, inMemberId: loanPlayer.id }]);
+    check("cannot select a player from an opposing team", false);
+  } catch (error) {
+    check("cannot select a player from an opposing team", error instanceof UserFacingError);
+  }
+  const fifth = await matches.kickoffMatchWithTeams(adminViewer, session.id, {
+    operationId: randomUUID(), expectedSequence: 5, teamAId: team1.id, teamBId: team3.id,
+  });
+  check("retorno ao time oficial e restauração da vaga", fifth.players.some(
+    (row) => row.memberId === outPlayer.id && row.teamId === team1.id) &&
+    fifth.players.filter((row) => row.memberId === loanPlayer.id).length === 1 &&
+    fifth.players.some((row) => row.memberId === loanPlayer.id && row.teamId === team3.id));
+  try {
+    await matches.kickoffMatchWithTeams(adminViewer, session.id, {
+      ...kickoff, operationId: randomUUID(), expectedSequence: 5,
+    });
+    check("competing kickoff cannot overwrite an accepted lineup", false);
+  } catch (error) {
+    check("competing kickoff cannot overwrite an accepted lineup", error instanceof ConflictError);
+  }
+  const originalMatch = await tx.matchPlayer.findMany({ where: { matchId: third.id } });
+  check("expiration leaves completed appearances unchanged",
+    originalMatch.some((row) => row.memberId === loanPlayer.id && row.teamId === team1.id) &&
+    !originalMatch.some((row) => row.memberId === outPlayer.id));
+  const audits = await tx.auditLog.findMany({
+    where: { gameSessionId: session.id, action: "MATCH_REPLACEMENTS_RESOLVED" },
+  });
+  check("audita seleção, continuidade e expiração", audits.filter((a) => a.entityId === third.id).length === 1 &&
+    JSON.stringify(audits.find((a) => a.entityId === fourth.id)?.after).includes("CARRIED") &&
+    JSON.stringify(audits.find((a) => a.entityId === fifth.id)?.after).includes("HOME_TEAM_PLAYING"));
+
 }
 
 main()

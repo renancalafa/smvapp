@@ -1,4 +1,6 @@
 import "server-only";
+import { replacementWinner, type Replacement } from "@/domain/match/replacements";
+import { readMatchReplacements } from "./replacements";
 import { matchClockHasStarted } from "@/domain/match/kickoff";
 import {
   scoreFromEvents,
@@ -35,6 +37,7 @@ export type SessionParticipantOption = {
   nickname: string | null;
   homeTeamId: string | null;
   homeTeamName: string | null;
+  eligible: boolean;
 };
 
 export type LiveBoard = {
@@ -52,6 +55,8 @@ export type LiveBoard = {
   /** Hint fraco 1×2 só quando ainda não há partidas (não obrigatório). */
   softHint: { teamAId: string; teamBId: string } | null;
   nextSequence: number;
+  priorReplacements: Replacement[];
+  previousWinnerId: string | null;
   history: {
     id: string;
     sequence: number;
@@ -211,11 +216,6 @@ export async function getLiveBoard(groupId: string, sessionId: string, now = new
         select: {
           nickname: true,
           user: { select: { name: true } },
-          registrations: {
-            where: { gameSessionId: sessionId, status: "PARTICIPANT" },
-            select: { id: true },
-            take: 1,
-          },
         },
       },
     },
@@ -223,7 +223,6 @@ export async function getLiveBoard(groupId: string, sessionId: string, now = new
   const rostersByTeamId: Record<string, TeamRosterPlayer[]> = {};
   const homeTeamByMember = new Map<string, { id: string; name: string }>();
   for (const row of rosterRows) {
-    if (row.member.registrations.length === 0) continue;
     const list = rostersByTeamId[row.sessionTeamId] ?? [];
     list.push({
       memberId: row.memberId,
@@ -243,6 +242,11 @@ export async function getLiveBoard(groupId: string, sessionId: string, now = new
     where: { gameSessionId: sessionId, status: "PARTICIPANT" },
     select: {
       memberId: true,
+      attendance: true,
+      unavailabilities: {
+        where: { startedAt: { lte: now }, OR: [{ endedAt: null }, { endedAt: { gt: now } }] },
+        select: { id: true }, take: 1,
+      },
       member: { select: { nickname: true, user: { select: { name: true } } } },
     },
   });
@@ -252,11 +256,13 @@ export async function getLiveBoard(groupId: string, sessionId: string, now = new
       memberId: row.memberId,
       name: row.member.user.name,
       nickname: row.member.nickname,
+      eligible: row.attendance !== "ABSENT" && !row.unavailabilities.length,
       homeTeamId: home?.id ?? null,
       homeTeamName: home?.name ?? null,
     };
   });
 
+  const previous = finished.at(-1);
   return {
     sessionId: session.id,
     matchDurationSec: session.matchDurationSec,
@@ -268,6 +274,8 @@ export async function getLiveBoard(groupId: string, sessionId: string, now = new
     suggested,
     softHint,
     nextSequence: finished.length + 1,
+    priorReplacements: previous ? await readMatchReplacements(db, sessionId, previous.id) : [],
+    previousWinnerId: previous ? replacementWinner(previous) : null,
     history: finished.map((match) => ({
       id: match.id,
       sequence: match.sequence,

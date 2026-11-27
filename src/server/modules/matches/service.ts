@@ -1,4 +1,6 @@
 import "server-only";
+import { resolveLineup, auditReplacements, readMatchReplacements } from "./replacements";
+import type { Replacement, ReplacementEdit } from "@/domain/match/replacements";
 import { isAwaitingKickoff } from "@/domain/match/kickoff";
 import {
   MatchQueueError,
@@ -70,6 +72,7 @@ async function loadFinishedScores(tx: Tx, sessionId: string) {
     where: { gameSessionId: sessionId, status: "FINISHED" },
     orderBy: { sequence: "asc" },
     select: {
+      id: true,
       teamAId: true,
       teamBId: true,
       penaltyWinnerTeamId: true,
@@ -79,6 +82,7 @@ async function loadFinishedScores(tx: Tx, sessionId: string) {
   return matches.map((match) => {
     const { scoreA, scoreB } = scoreFromEvents(match.events, match.teamAId, match.teamBId);
     return {
+      id: match.id,
       teamAId: match.teamAId,
       teamBId: match.teamBId,
       scoreA,
@@ -86,43 +90,6 @@ async function loadFinishedScores(tx: Tx, sessionId: string) {
       penaltyWinnerTeamId: match.penaltyWinnerTeamId,
     };
   });
-}
-
-/** Escalação inicial: participantes atuais do SessionTeam, ainda PARTICIPANT e disponíveis. */
-async function rosterForTeam(
-  tx: Tx,
-  sessionId: string,
-  teamId: string,
-  at: Date,
-): Promise<{ memberId: string; teamId: string; role: "FIELD"; enteredAt: Date }[]> {
-  const rows = await tx.sessionTeamPlayer.findMany({
-    where: { sessionTeamId: teamId, gameSessionId: sessionId },
-    select: {
-      memberId: true,
-      member: {
-        select: {
-          registrations: {
-            where: { gameSessionId: sessionId },
-            select: {
-              status: true,
-              unavailabilities: {
-                where: { startedAt: { lte: at }, OR: [{ endedAt: null }, { endedAt: { gt: at } }] },
-                select: { id: true },
-                take: 1,
-              },
-            },
-            take: 1,
-          },
-        },
-      },
-    },
-  });
-  return rows
-    .filter((row) => {
-      const registration = row.member.registrations[0];
-      return registration?.status === "PARTICIPANT" && registration.unavailabilities.length === 0;
-    })
-    .map((row) => ({ memberId: row.memberId, teamId, role: "FIELD" as const, enteredAt: at }));
 }
 
 async function assertAvailableParticipant(
@@ -135,6 +102,7 @@ async function assertAvailableParticipant(
     where: { gameSessionId: sessionId, memberId },
     select: {
       status: true,
+      attendance: true,
       unavailabilities: {
         where: { startedAt: { lte: at }, OR: [{ endedAt: null }, { endedAt: { gt: at } }] },
         select: { id: true },
@@ -145,7 +113,7 @@ async function assertAvailableParticipant(
   if (!registration || registration.status !== "PARTICIPANT") {
     throw new UserFacingError("O substituto precisa ser participante desta sessão.");
   }
-  if (registration.unavailabilities.length > 0) {
+  if (registration.attendance === "ABSENT" || registration.unavailabilities.length > 0) {
     throw new UserFacingError("O substituto está indisponível no momento.");
   }
 }
@@ -449,13 +417,8 @@ export async function confirmMatchTeams(
         },
       });
 
-      const [rosterA, rosterB] = await Promise.all([
-        rosterForTeam(tx, session.id, input.teamAId, now),
-        rosterForTeam(tx, session.id, input.teamBId, now),
-      ]);
-      if (rosterA.length === 0 || rosterB.length === 0) {
-        throw new UserFacingError("Cada time precisa de pelo menos um participante disponível.");
-      }
+      const lineup = await resolveLineup(tx, session.id, [input.teamAId, input.teamBId], now, finished.at(-1));
+      const { rosterA, rosterB } = lineup;
 
       let matchId: string;
       if (existing) {
@@ -607,7 +570,7 @@ async function applyKickoffClock(
 export async function startMatchClock(
   viewer: Viewer,
   sessionId: string,
-  input: { matchId: string; expectedVersion: number; operationId: string },
+  input: { matchId: string; expectedVersion: number; operationId: string; replacements?: ReplacementEdit[] },
 ): Promise<MatchView> {
   return withMatchCommand(
     { viewer, sessionId, operationId: input.operationId, commandType: "MATCH_KICKOFF", request: input },
@@ -631,6 +594,16 @@ export async function startMatchClock(
       if (!isAwaitingKickoff(match)) {
         throw new UserFacingError("O cronômetro desta partida já foi ligado.");
       }
+      const finished = await loadFinishedScores(tx, sessionId);
+      const lineup = await resolveLineup(tx, sessionId, [match.teamAId, match.teamBId], now, finished.at(-1), input.replacements);
+      if (!lineup.rosterA.length || !lineup.rosterB.length) {
+        throw new UserFacingError("Cada time precisa de pelo menos um participante disponível.");
+      }
+      await tx.matchPlayer.deleteMany({ where: { matchId: match.id } });
+      await tx.matchPlayer.createMany({
+        data: [...lineup.rosterA, ...lineup.rosterB].map((player) => ({ ...player, matchId: match.id })),
+      });
+      await auditReplacements(tx, viewer, sessionId, match.id, input.operationId, input.expectedVersion + 1, lineup);
       await applyKickoffClock(tx, viewer, sessionId, match, now, input.operationId);
       return buildMatchView(tx, match.id);
     },
@@ -644,7 +617,7 @@ export async function startMatchClock(
 export async function kickoffMatchWithTeams(
   viewer: Viewer,
   sessionId: string,
-  input: { operationId: string; expectedSequence: number; teamAId: string; teamBId: string },
+  input: { operationId: string; expectedSequence: number; teamAId: string; teamBId: string; replacements?: ReplacementEdit[] },
 ): Promise<MatchView> {
   if (!isUuid(input.operationId) || !isUuid(input.teamAId) || !isUuid(input.teamBId)) {
     throw new UserFacingError("Requisição inválida.");
@@ -705,13 +678,11 @@ export async function kickoffMatchWithTeams(
         throw new ConflictError(await buildMatchView(tx, existing.id));
       }
 
-      const [rosterA, rosterB] = await Promise.all([
-        rosterForTeam(tx, session.id, input.teamAId, now),
-        rosterForTeam(tx, session.id, input.teamBId, now),
-      ]);
-      if (rosterA.length === 0 || rosterB.length === 0) {
+      const lineup = await resolveLineup(tx, session.id, [input.teamAId, input.teamBId], now, finished.at(-1), input.replacements);
+      if (!lineup.rosterA.length || !lineup.rosterB.length) {
         throw new UserFacingError("Cada time precisa de pelo menos um participante disponível.");
       }
+      const { rosterA, rosterB } = lineup;
 
       let matchId: string;
       let sequence: number;
@@ -782,6 +753,7 @@ export async function kickoffMatchWithTeams(
         });
       }
 
+      await auditReplacements(tx, viewer, session.id, matchId, input.operationId, existing ? existing.version + 1 : 0, lineup);
       await applyKickoffClock(
         tx,
         viewer,
@@ -1193,6 +1165,33 @@ export async function substituteMatchPlayer(
         });
       }
 
+      const active = await readMatchReplacements(tx, sessionId, match.id);
+      const prior = active.find((row) => row.inMemberId === input.outMemberId);
+      const official = await tx.sessionTeamPlayer.findMany({
+        where: { gameSessionId: sessionId, memberId: { in: [input.outMemberId, input.inMemberId] } },
+        select: { memberId: true, sessionTeamId: true },
+      });
+      const officialOutgoing = official.find((row) => row.memberId === input.outMemberId);
+      const incomingHome = official.find((row) => row.memberId === input.inMemberId)?.sessionTeamId;
+      const slot = prior?.outMemberId ?? (officialOutgoing?.sessionTeamId === outgoing.teamId ? input.outMemberId : null);
+      if (slot) {
+        const next = active.filter((row) => row.outMemberId !== slot);
+        const replacement: Replacement = {
+          teamId: outgoing.teamId, outMemberId: slot, inMemberId: input.inMemberId,
+        };
+        const canCarry = incomingHome !== match.teamAId && incomingHome !== match.teamBId;
+        if (canCarry) next.push(replacement);
+        if (prior || canCarry) {
+          await auditReplacements(tx, viewer, sessionId, match.id, input.operationId, input.expectedVersion + 1, {
+            active: next,
+            changes: [
+              ...(prior ? [{ replacement: prior, reason: canCarry ? "SUPERSEDED" : "CANCELLED" }] : []),
+              ...(canCarry ? [{ replacement, reason: "SELECTED_LIVE" }] : []),
+            ],
+          });
+        }
+      }
+
       const substitution = await tx.matchSubstitution.create({
         data: {
           matchId: match.id,
@@ -1226,86 +1225,6 @@ export async function substituteMatchPlayer(
       return buildMatchView(tx, match.id, now);
     },
   );
-}
-
-/**
- * Substituição pré-apito: altera SessionTeamPlayer (escalação da noite).
- * O Draw não é reescrito; MatchPlayer só nasce no kickoff a partir deste roster.
- * Bloqueado depois que qualquer partida apitou (lista congelada).
- */
-export async function substituteSessionTeamPlayer(
-  viewer: Viewer,
-  sessionId: string,
-  input: { outMemberId: string; inMemberId: string },
-): Promise<void> {
-  if (input.outMemberId === input.inMemberId) {
-    throw new UserFacingError("Escolha um substituto diferente de quem sai.");
-  }
-
-  const { assertCanOperateMatch } = await import("@/server/modules/scouts/authorize");
-  await assertCanOperateMatch(viewer, sessionId);
-  const { participantsFrozen } = await import("@/server/modules/sessions/engine");
-
-  await withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
-    if (session.status === "CANCELLED" || session.status === "FINISHED") {
-      throw new UserFacingError("Esta sessão não aceita mudanças de escalação.");
-    }
-    if (await participantsFrozen(tx, session.id)) {
-      throw new UserFacingError(
-        "As partidas já começaram: a escalação da noite está congelada. Use a substituição da partida em andamento.",
-      );
-    }
-
-    const outRow = await tx.sessionTeamPlayer.findFirst({
-      where: { gameSessionId: session.id, memberId: input.outMemberId },
-      select: { id: true, sessionTeamId: true },
-    });
-    if (!outRow) {
-      throw new UserFacingError("Quem sai precisa estar na escalação de um time nesta sessão.");
-    }
-
-    await assertAvailableParticipant(tx, session.id, input.inMemberId, now);
-
-    const inRow = await tx.sessionTeamPlayer.findFirst({
-      where: { gameSessionId: session.id, memberId: input.inMemberId },
-      select: { id: true, sessionTeamId: true },
-    });
-    if (inRow && inRow.sessionTeamId === outRow.sessionTeamId) {
-      throw new UserFacingError("O substituto já está neste time.");
-    }
-
-    // Troca 1:1 — tamanho do time preservado; se o entrante vinha de outro time, ele muda de lado.
-    await tx.sessionTeamPlayer.delete({ where: { id: outRow.id } });
-    if (inRow) {
-      await tx.sessionTeamPlayer.update({
-        where: { id: inRow.id },
-        data: { sessionTeamId: outRow.sessionTeamId },
-      });
-    } else {
-      await tx.sessionTeamPlayer.create({
-        data: {
-          gameSessionId: session.id,
-          sessionTeamId: outRow.sessionTeamId,
-          memberId: input.inMemberId,
-        },
-      });
-    }
-
-    await writeAuditLog(tx, {
-      groupId: viewer.group.id,
-      actorUserId: viewer.user.id,
-      action: "SESSION_TEAM_PLAYER_SUBSTITUTED",
-      entityType: "GameSession",
-      entityId: session.id,
-      gameSessionId: session.id,
-      after: {
-        outMemberId: input.outMemberId,
-        inMemberId: input.inMemberId,
-        teamId: outRow.sessionTeamId,
-        movedFromTeamId: inRow?.sessionTeamId ?? null,
-      },
-    });
-  });
 }
 
 export async function recordMatchEvent(

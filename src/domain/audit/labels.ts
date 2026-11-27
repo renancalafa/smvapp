@@ -71,6 +71,7 @@ const ACTION_LABELS: Record<string, string> = {
   MATCH_EVENT_HISTORICAL_VOIDED: "Scout histórico anulado",
   MATCH_EVENT_HISTORICAL_CORRECTED: "Scout histórico corrigido",
   MATCH_PENALTY_SET: "Pênaltis registrados",
+  MATCH_REPLACEMENTS_RESOLVED: "Substituições temporárias da escalação",
   MATCH_PLAYER_SUBSTITUTED: "Substituição na partida",
   SESSION_TEAM_PLAYER_SUBSTITUTED: "Substituição na escalação",
   MATCH_COMMAND_CONFLICT: "Conflito na partida",

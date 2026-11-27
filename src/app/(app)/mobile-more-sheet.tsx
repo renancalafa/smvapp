@@ -4,6 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { LogoutForm } from "@/components/logout-form";
+import { isNavHrefActive } from "@/domain/nav/mobile-active";
+import type { NavItem } from "./app-nav";
 import {
   ADMIN_SUBNAV,
   isAdminSectionPath,
@@ -73,12 +75,14 @@ function AdminMoreGroup({
 export function MobileMoreSheet({
   open,
   onClose,
+  panela,
   showAdmin,
   showNiveis = false,
   returnFocusRef,
 }: {
   open: boolean;
   onClose: () => void;
+  panela?: NavItem;
   showAdmin: boolean;
   showNiveis?: boolean;
   returnFocusRef: RefObject<HTMLButtonElement | null>;
@@ -163,6 +167,20 @@ export function MobileMoreSheet({
           </p>
         </div>
         <ul className="flex flex-col gap-1 p-2">
+          {panela ? (
+            <li>
+              <Link
+                href={panela.href}
+                prefetch={false}
+                className={panela.attention ? `${itemClass} smv-panela-nav-attention` : itemClass}
+                onClick={onClose}
+                aria-current={isNavHrefActive(pathname, panela.href) ? "page" : undefined}
+                aria-label={panela.attention ? "Panela — ação pendente" : undefined}
+              >
+                {panela.label}
+              </Link>
+            </li>
+          ) : null}
           {showAdmin ? (
             <AdminMoreGroup
               key={adminSectionActive ? "admin-in" : "admin-out"}

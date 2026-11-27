@@ -155,12 +155,15 @@ export function BottomNav({
   const [moreOpen, setMoreOpen] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const closeMore = useCallback(() => setMoreOpen(false), []);
+  const panela = items.find((item) => item.icon === "panela");
+  const primaryItems = items.filter((item) => item.icon !== "panela");
 
   return (
     <>
       <MobileMoreSheet
         open={moreOpen}
         onClose={closeMore}
+        panela={panela}
         showAdmin={showAdminInMore}
         showNiveis={showNiveisInMore}
         returnFocusRef={moreButtonRef}
@@ -172,18 +175,18 @@ export function BottomNav({
         <ul
           className={
             // +1 for the local "Mais" slot.
-            items.length <= 1
+            primaryItems.length <= 1
               ? "grid grid-cols-2"
-              : items.length === 2
+              : primaryItems.length === 2
                 ? "grid grid-cols-3"
-                : items.length === 3
+                : primaryItems.length === 3
                   ? "grid grid-cols-4"
-                  : items.length === 4
+                  : primaryItems.length === 4
                     ? "grid grid-cols-5"
                     : "grid grid-cols-6"
           }
         >
-          {items.map((item) => {
+          {primaryItems.map((item) => {
             const active = pathname !== null && isNavHrefActive(pathname, item.href);
             const attention = Boolean(item.attention) && !active;
             return (
@@ -226,7 +229,8 @@ export function BottomNav({
               aria-expanded={moreOpen}
               onClick={() => setMoreOpen((value) => !value)}
               className={`flex min-h-16 w-full flex-col items-center justify-center gap-0.5 px-0.5 text-center text-[10px] font-medium leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold focus-visible:ring-inset sm:text-xs ${
-                pathname !== null && (moreOpen || isMaisNavActive(pathname))
+                pathname !== null &&
+                (moreOpen || isMaisNavActive(pathname) || (panela && isNavHrefActive(pathname, panela.href)))
                   ? "text-smv-gold-bright"
                   : "text-white/55 active:text-smv-cream"
               }`}

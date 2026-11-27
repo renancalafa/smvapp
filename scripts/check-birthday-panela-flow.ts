@@ -472,6 +472,26 @@ async function scenario(
     "Invalide",
   );
 
+  const celebrantId = c1Viewer.member.id;
+  check("Panela navigation is visible before the session ends",
+    (await birthday.getCelebrantPanelaNav(group.id, celebrantId))?.sessionId === session.id);
+  await tx.gameSession.update({
+    where: { id: session.id }, data: { status: "FINISHED", finishedAt: new Date() },
+  });
+  check("finished session removes Panela navigation",
+    (await birthday.getCelebrantPanelaNav(group.id, celebrantId)) === null);
+  const archived = await birthday.getBirthdayDraftView(group.id, session.id, celebrantId);
+  check("finished Panela retains its approved lineup for direct historical reads",
+    archived?.id === approved.id && archived.status === "FINALIZED" &&
+    archived.celebrants.length + archived.picks.length === panelaIds.size &&
+    [...archived.celebrants, ...archived.picks].every((member) => panelaIds.has(member.memberId)));
+  await tx.gameSession.update({
+    where: { id: session.id },
+    data: { status: "CANCELLED", finishedAt: null, cancelledAt: new Date(), cancelReason: "Test fixture" },
+  });
+  check("cancelled session removes Panela navigation",
+    (await birthday.getCelebrantPanelaNav(group.id, celebrantId)) === null);
+
   void outsider;
 }
 

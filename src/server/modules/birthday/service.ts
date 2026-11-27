@@ -766,7 +766,7 @@ export async function getBirthdayDraftView(
 
 /**
  * Celebrant-only nav entry. Null when the viewer is not a celebrant on any
- * non-cancelled draft. Server pages still enforce access independently.
+ * non-cancelled draft in a nonterminal session. Server pages still enforce access independently.
  */
 export async function getCelebrantPanelaNav(
   groupId: string,
@@ -784,6 +784,7 @@ export async function getCelebrantPanelaNav(
       birthdayDraft: {
         select: {
           gameSessionId: true,
+          gameSession: { select: { status: true } },
           status: true,
           version: true,
           selectionWindowOpen: true,
@@ -803,6 +804,7 @@ export async function getCelebrantPanelaNav(
     );
     return {
       sessionId: draft.gameSessionId,
+      sessionStatus: draft.gameSession.status,
       status: draft.status,
       selectionWindowOpen: draft.selectionWindowOpen,
       viewerConfirmed,
