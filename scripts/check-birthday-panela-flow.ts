@@ -2,10 +2,12 @@
 // Recusa bancos fora de localhost. Precisa de seed:test-players (20+ ativos) + ADMIN.
 //
 //   npm run check:birthday-panela-flow
+// SMV_PANELA_DISPOSABLE_CONCURRENCY=1 also commits a race fixture on a disposable local database.
 import "dotenv/config";
 import { requireLocalDatabaseUrl } from "../src/domain/db/database-safety";
 import { AsyncLocalStorage } from "node:async_hooks";
 import nodeModule from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -29,10 +31,16 @@ const emptyModule = pathToFileURL(path.resolve("node_modules/next/dist/compiled/
 });
 
 const txStore = new AsyncLocalStorage<Tx>();
+const connectionStore = new AsyncLocalStorage<PrismaClient>();
 (globalThis as { prisma?: unknown }).prisma = new Proxy(
   {},
   {
     get(_target, property) {
+      const connection = connectionStore.getStore();
+      if (connection) {
+        const value = Reflect.get(connection, property);
+        return typeof value === "function" ? value.bind(connection) : value;
+      }
       const tx = txStore.getStore();
       if (!tx) throw new Error("db usado fora de uma transação de teste.");
       if (property === "$transaction") return <T>(run: (inner: Tx) => Promise<T>) => run(tx);
@@ -73,6 +81,10 @@ function viewerOf(group: Group, member: MemberRow): Viewer {
 
 async function main() {
   const connectionString = requireLocalDatabaseUrl(process.env.DATABASE_URL);
+  const testConcurrency = process.env.SMV_PANELA_DISPOSABLE_CONCURRENCY === "1";
+  if (testConcurrency && (!new URL(connectionString).port || new URL(connectionString).port === "5432")) {
+    throw new SetupError("The concurrency fixture requires a disposable database on a non-default local port.");
+  }
   const birthday = await import("../src/server/modules/birthday/service");
   const draws = await import("../src/server/modules/draws/service");
   const { UserFacingError } = await import("../src/server/errors");
@@ -131,6 +143,7 @@ async function main() {
     await inRollback(prisma, (tx) =>
       scenario(tx, group, admin, players, birthday, draws, expectRejected),
     );
+    if (testConcurrency) await concurrencyScenario(prisma, connectionString, group, admin, players, birthday);
   } finally {
     await prisma.$disconnect();
   }
@@ -143,15 +156,7 @@ async function main() {
   if (failed.length) process.exit(1);
 }
 
-async function scenario(
-  tx: Tx,
-  group: Group,
-  admin: MemberRow,
-  players: MemberRow[],
-  birthday: typeof import("../src/server/modules/birthday/service"),
-  draws: typeof import("../src/server/modules/draws/service"),
-  expectRejected: (name: string, run: () => Promise<unknown>, includes?: string) => Promise<void>,
-) {
+async function prepareScenario(tx: Tx, group: Group, admin: MemberRow, players: MemberRow[]) {
   const season = await tx.season.findFirst({ where: { groupId: group.id }, select: { id: true } });
   if (!season) throw new SetupError("Nenhuma Season.");
 
@@ -224,6 +229,21 @@ async function scenario(
     });
   }
 
+  return { session, c1, c2, roster, daily, others, outsider, adminViewer, c1Viewer, c2Viewer, otherViewer };
+}
+
+async function scenario(
+  tx: Tx,
+  group: Group,
+  admin: MemberRow,
+  players: MemberRow[],
+  birthday: typeof import("../src/server/modules/birthday/service"),
+  draws: typeof import("../src/server/modules/draws/service"),
+  expectRejected: (name: string, run: () => Promise<unknown>, includes?: string) => Promise<void>,
+) {
+  const { session, c1, c2, roster, daily, others, outsider, adminViewer, c1Viewer, c2Viewer, otherViewer } =
+    await prepareScenario(tx, group, admin, players);
+
   // --- eligibility: DAILY cannot be celebrant; DAILY can be teammate ---
   if (daily[0] && roster.some((r) => r.id === daily[0]!.id)) {
     await expectRejected(
@@ -280,6 +300,51 @@ async function scenario(
     "mudou",
   );
 
+  const choose = (pickMemberIds: string[], expectedVersion: number, celebrantMemberId = c1Viewer.member.id) =>
+    birthday.chooseBirthdayPicksOnBehalf(adminViewer, session.id, {
+      celebrantMemberId, pickMemberIds, expectedVersion, reason: "Pedido do aniversariante",
+    });
+  await expectRejected("player cannot choose on behalf", () =>
+    birthday.chooseBirthdayPicksOnBehalf(otherViewer, session.id, {
+      celebrantMemberId: c1Viewer.member.id, pickMemberIds: [], expectedVersion: autosavePartial.version,
+    }), "administradores");
+  await expectRejected("admin cannot act for an unlisted celebrant",
+    () => choose([], autosavePartial.version, c2Viewer.member.id), "eleg");
+  const invalidPicks = [c1Viewer.member.id];
+  await expectRejected("admin shares the celebrant pick validation",
+    () => choose(invalidPicks, autosavePartial.version), "companheiro");
+  await expectRejected("celebrant rejects the same invalid selection",
+    () => birthday.setBirthdayPicks(c1Viewer, session.id, invalidPicks, autosavePartial.version), "companheiro");
+  await expectRejected("admin rejects duplicate teammates",
+    () => choose([others[0]!.id, others[0]!.id], autosavePartial.version), "duplicados");
+  await expectRejected("admin rejects too many teammates",
+    () => choose(others.slice(0, 5).map((player) => player.id), autosavePartial.version), "companheiro");
+  const correction = [others[1]!.id];
+  const chosen = await choose(correction, autosavePartial.version);
+  const drawCount = await tx.draw.count({ where: { gameSessionId: session.id } });
+  const teamCount = await tx.sessionTeam.count({ where: { gameSessionId: session.id } });
+  const corrected = await tx.birthdayDraft.findUniqueOrThrow({
+    where: { gameSessionId: session.id }, include: { picks: true, approvals: true },
+  });
+  check("admin corrects an incomplete selection without approving",
+    corrected.status === "BUILDING" && corrected.version === autosavePartial.version + 1 &&
+    corrected.picks.length === 1 && corrected.picks[0].memberId === correction[0] &&
+    corrected.picks[0].pickedByMemberId === c1Viewer.member.id && corrected.approvals.length === 0);
+  check("selection creates neither draws nor official teams", drawCount === 0 && teamCount === 0);
+  const audit = await tx.auditLog.findFirstOrThrow({
+    where: { gameSessionId: session.id, action: "BIRTHDAY_PICKS_CHOSEN_ON_BEHALF" },
+  });
+  const payload = audit.after as { pickMemberIds: string[]; celebrantMemberId: string };
+  check("proxy audit identifies admin, beneficiary, session, picks, timestamp and reason",
+    audit.actorUserId === adminViewer.user.id && audit.entityId === corrected.id &&
+    payload.celebrantMemberId === c1Viewer.member.id && payload.pickMemberIds[0] === correction[0] &&
+    audit.reason === "Pedido do aniversariante" && audit.createdAt instanceof Date);
+  await expectRejected("admin proxy rejects a stale version",
+    () => choose(correction, autosavePartial.version), "mudou");
+  await birthday.closeBirthdaySelectionWindow(adminViewer, session.id);
+  await expectRejected("admin proxy rejects a closed window", () => choose([], chosen.version), "janela");
+  await birthday.openBirthdaySelectionWindow(adminViewer, session.id);
+
   // Ensure at least one DAILY teammate when available (Guiga→Ciron case).
   const picks1Members = (() => {
     const base = others.slice(0, 4);
@@ -293,8 +358,8 @@ async function scenario(
     "seleção inclui diarista quando disponível",
     !daily[0] || !roster.some((r) => r.id === daily[0]!.id) || picks1.includes(daily[0]!.id),
   );
-  const set1 = await birthday.setBirthdayPicks(c1Viewer, session.id, picks1, autosavePartial.version);
-  check("1 celebrante salva 4 picks", set1.version === autosavePartial.version + 1 && set1.unchanged === false);
+  const set1 = await birthday.setBirthdayPicks(c1Viewer, session.id, picks1, chosen.version);
+  check("1 celebrante salva 4 picks", set1.version === chosen.version + 1 && set1.unchanged === false);
 
   await expectRejected(
     "confirmação com versão stale",
@@ -311,9 +376,12 @@ async function scenario(
   const finalized1 = await tx.birthdayDraft.findUniqueOrThrow({ where: { gameSessionId: session.id } });
   check("admin aprova → FINALIZED", finalized1.status === "FINALIZED");
 
+  await expectRejected("admin proxy rejects finalized Panela", () => choose([], finalized1.version));
+
   // Emenda para fluxo de 2 celebrantes: rejeitar e recriar
   await birthday.rejectBirthdayDraft(adminViewer, session.id, "trocar para dois aniversariantes");
   await birthday.cancelBirthdayDraft(adminViewer, session.id, "reinício do cenário 2 celebrantes");
+  await expectRejected("admin proxy rejects a cancelled draft", () => choose([], finalized1.version));
   await birthday.createOrResetBirthdayDraft(adminViewer, session.id, [c1!.id, c2!.id]);
   await birthday.openBirthdaySelectionWindow(adminViewer, session.id);
 
@@ -475,9 +543,8 @@ async function scenario(
   const celebrantId = c1Viewer.member.id;
   check("Panela navigation is visible before the session ends",
     (await birthday.getCelebrantPanelaNav(group.id, celebrantId))?.sessionId === session.id);
-  await tx.gameSession.update({
-    where: { id: session.id }, data: { status: "FINISHED", finishedAt: new Date() },
-  });
+  await tx.gameSession.update({ where: { id: session.id }, data: { status: "FINISHED", finishedAt: new Date() } });
+  await expectRejected("admin proxy rejects finished sessions", () => choose([], approved.version), "encerrada");
   check("finished session removes Panela navigation",
     (await birthday.getCelebrantPanelaNav(group.id, celebrantId)) === null);
   const archived = await birthday.getBirthdayDraftView(group.id, session.id, celebrantId);
@@ -489,6 +556,8 @@ async function scenario(
     where: { id: session.id },
     data: { status: "CANCELLED", finishedAt: null, cancelledAt: new Date(), cancelReason: "Test fixture" },
   });
+  await expectRejected("admin proxy rejects cancelled sessions", () => choose([], approved.version), "cancelada");
+
   check("cancelled session removes Panela navigation",
     (await birthday.getCelebrantPanelaNav(group.id, celebrantId)) === null);
 
@@ -499,3 +568,66 @@ main().catch((error) => {
   console.error(error);
   process.exit(1);
 });
+
+async function concurrencyScenario(
+  control: PrismaClient,
+  connectionString: string,
+  group: Group,
+  admin: MemberRow,
+  players: MemberRow[],
+  birthday: typeof import("../src/server/modules/birthday/service"),
+) {
+  const { session, adminViewer, c1Viewer, others } = await control.$transaction(
+    (tx) => prepareScenario(tx, group, admin, players),
+  );
+  const prefix = "panela-race-" + session.id.slice(-12);
+  const clients = ["admin", "celebrant"].map((role) => {
+    const url = new URL(connectionString);
+    url.searchParams.set("application_name", prefix + "-" + role);
+    return new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href }) });
+  });
+  const [adminDb, celebrantDb] = clients;
+  const runAdmin = <T>(work: () => Promise<T>) => connectionStore.run(adminDb, work);
+  try {
+    await runAdmin(() => birthday.createOrResetBirthdayDraft(adminViewer, session.id, [c1Viewer.member.id]));
+    await runAdmin(() => birthday.openBirthdaySelectionWindow(adminViewer, session.id));
+    const inputs = [others[0]!.id, others[1]!.id];
+    type Save = Awaited<ReturnType<typeof birthday.setBirthdayPicks>>;
+    let requests: Promise<PromiseSettledResult<Save>[]> | undefined;
+    try {
+      await control.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "GameSession" WHERE id = ${session.id}::uuid FOR UPDATE`;
+        requests = Promise.allSettled([
+          runAdmin(() => birthday.chooseBirthdayPicksOnBehalf(adminViewer, session.id, {
+            celebrantMemberId: c1Viewer.member.id, pickMemberIds: [inputs[0]], expectedVersion: 1,
+          })),
+          connectionStore.run(celebrantDb, () => birthday.setBirthdayPicks(c1Viewer, session.id, [inputs[1]], 1)),
+        ]);
+        for (let attempt = 0; attempt < 40; attempt++) {
+          const [locks] = await control.$queryRaw<{ count: number }[]>`
+            SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE application_name LIKE ${prefix + "%"} AND cardinality(pg_blocking_pids(pid)) > 0
+          `;
+          if (locks.count === 2) return;
+          await delay(25);
+        }
+        throw new Error("Both Panela database connections must wait on the session lock.");
+      });
+    } finally {
+      await requests;
+    }
+    if (!requests) throw new Error("Concurrent saves did not start.");
+    const outcomes = await requests;
+    const winner = outcomes.findIndex((outcome) => outcome.status === "fulfilled");
+    const rejected = outcomes[1 - winner];
+    const draft = await control.birthdayDraft.findUniqueOrThrow({
+      where: { gameSessionId: session.id }, include: { picks: true, approvals: true },
+    });
+    check("concurrent admin and celebrant saves commit exactly once",
+      winner >= 0 && rejected?.status === "rejected" && rejected.reason instanceof Error &&
+      rejected.reason.message.includes("mudou") && draft.version === 2 && draft.picks.length === 1 &&
+      draft.picks[0].memberId === inputs[winner] && draft.approvals.length === 0);
+  } finally {
+    await Promise.all(clients.map((client) => client.$disconnect()));
+  }
+}

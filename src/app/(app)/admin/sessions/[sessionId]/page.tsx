@@ -189,6 +189,7 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
               sessionId={session.id}
               draft={panela.draft}
               rosterOptions={panela.rosterOptions}
+              sessionStatus={panela.sessionStatus}
             />
           ) : null}
         </>

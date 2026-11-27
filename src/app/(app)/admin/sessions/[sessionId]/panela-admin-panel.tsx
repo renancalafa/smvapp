@@ -2,7 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { BIRTHDAY_STATUS_LABEL } from "@/domain/birthday/labels";
-import { formatOverallTarget } from "@/domain/birthday/target";
+import { birthdayTeamOverallSum, formatOverallTarget } from "@/domain/birthday/target";
 import { useConfirmSubmit } from "@/components/confirm-dialog";
 import {
   darkAlertWarn,
@@ -18,12 +18,14 @@ import {
 import {
   approveBirthdayDraftAction,
   cancelBirthdayDraftAction,
+  chooseBirthdayPicksOnBehalfAction,
   closeBirthdayWindowAction,
   createBirthdayDraftAction,
   openBirthdayWindowAction,
   rejectBirthdayDraftAction,
   type BirthdayActionState,
 } from "@/server/modules/birthday/actions";
+import type { GameSessionStatus } from "@/generated/prisma/enums";
 import type { BirthdayDraftView } from "@/server/modules/birthday/service";
 import {
   GoldStars,
@@ -59,9 +61,11 @@ export function PanelaAdminPanel(props: {
   sessionId: string;
   draft: BirthdayDraftView | null;
   rosterOptions: RosterOption[];
+  sessionStatus: GameSessionStatus;
 }) {
-  const { sessionId, draft, rosterOptions } = props;
+  const { sessionId, draft, rosterOptions, sessionStatus } = props;
   const confirmSubmit = useConfirmSubmit();
+  const [beneficiaryId, setBeneficiaryId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [amendReason, setAmendReason] = useState("");
@@ -91,6 +95,14 @@ export function PanelaAdminPanel(props: {
     cancelBirthdayDraftAction,
     undefined as BirthdayActionState,
   );
+
+  const canChoose = draft?.selectionWindowOpen &&
+    (draft.status === "BUILDING" || draft.status === "REJECTED") &&
+    sessionStatus !== "FINISHED" && sessionStatus !== "CANCELLED";
+  const eligibleCelebrants = new Set(rosterOptions.map((player) => player.memberId));
+  const beneficiary = canChoose && beneficiaryId && eligibleCelebrants.has(beneficiaryId)
+    ? draft.celebrants.find((celebrant) => celebrant.memberId === beneficiaryId)
+    : null;
 
   const flash = actionFlash(
     createState,
@@ -205,6 +217,11 @@ export function PanelaAdminPanel(props: {
                         overall={c.overall}
                         footnote={c.confirmed ? "Confirmou" : "Pendente"}
                       />
+                      {canChoose && eligibleCelebrants.has(c.memberId) && (
+                        <button type="button" className={darkBtnSecondary + " mt-2 w-full"} onClick={() => setBeneficiaryId(c.memberId)}>
+                          Escolher por {c.name}
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -244,6 +261,16 @@ export function PanelaAdminPanel(props: {
               ) : null}
             </div>
           </div>
+
+          {beneficiary && (
+            <ChooseOnBehalfForm
+              key={beneficiary.memberId}
+              sessionId={sessionId}
+              draft={draft}
+              beneficiary={beneficiary}
+              onClose={() => setBeneficiaryId(null)}
+            />
+          )}
 
           <div className="flex flex-wrap gap-2 border-t border-white/10 pt-4">
             {(draft.status === "BUILDING" || draft.status === "REJECTED") &&
@@ -384,5 +411,89 @@ export function PanelaAdminPanel(props: {
         </div>
       )}
     </section>
+  );
+}
+
+function ChooseOnBehalfForm({
+  sessionId,
+  draft,
+  beneficiary,
+  onClose,
+}: {
+  sessionId: string;
+  draft: BirthdayDraftView;
+  beneficiary: RosterOption;
+  onClose: () => void;
+}) {
+  const [version] = useState(draft.version);
+  const [selected, setSelected] = useState(draft.picks.map((player) => player.memberId));
+  const [state, action, pending] = useActionState(chooseBirthdayPicksOnBehalfAction, undefined);
+  const availableIds = new Set(draft.eligible.map((player) => player.memberId));
+  const options = [...draft.eligible, ...draft.picks.filter((player) => !availableIds.has(player.memberId))];
+  const picks = options.filter((player) => selected.includes(player.memberId));
+  const hasIneligiblePick = selected.some((id) => !availableIds.has(id));
+  const teamSum = birthdayTeamOverallSum([...draft.celebrants, ...picks].map((player) => player.overall));
+  const delta = teamSum - draft.target;
+  const remaining = Math.max(0, draft.requiredPicks - selected.length);
+
+  if (state?.status === "done") {
+    return (
+      <div className="flex items-center justify-between gap-2">
+        <p role="status" className="text-sm text-emerald-300">{state.message}</p>
+        <button type="button" className={darkBtnSecondary} onClick={onClose}>Fechar</button>
+      </div>
+    );
+  }
+
+  return (
+    <form action={action} className="flex flex-col gap-3 rounded-2xl border border-smv-gold/20 bg-black/25 p-4">
+      <h3 className={darkTitleMd}>Escolher por {beneficiary.name}</h3>
+      <p className={darkMutedXs}>As escolhas salvas ainda precisam da confirmação dos aniversariantes.</p>
+      <input type="hidden" name="sessionId" value={sessionId} />
+      <input type="hidden" name="celebrantMemberId" value={beneficiary.memberId} />
+      <input type="hidden" name="expectedVersion" value={version} />
+      {selected.map((id) => <input key={id} type="hidden" name="pickMemberId" value={id} />)}
+      <fieldset disabled={pending} className="grid gap-2">
+        <legend className={darkSectionLabel}>Companheiros</legend>
+        <div className="grid max-h-72 gap-2 overflow-y-auto sm:grid-cols-2">
+          {options.map((player) => {
+            const checked = selected.includes(player.memberId);
+            return (
+              <label key={player.memberId} className="flex min-h-11 items-center gap-2 rounded-xl border border-white/10 px-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  className="accent-smv-gold"
+                  disabled={!checked && (!availableIds.has(player.memberId) || remaining === 0)}
+                  onChange={(event) => setSelected(event.target.checked
+                    ? [...selected, player.memberId]
+                    : selected.filter((id) => id !== player.memberId))}
+                />
+                <span className="flex-1">{player.name}{!availableIds.has(player.memberId) && " (indisponível)"}</span>
+                <GoldStars overall={player.overall} className="text-xs" />
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
+      <div>
+        <p className={darkSectionLabel}>Seleção atual</p>
+        <p className={darkMuted}>{[...draft.celebrants, ...picks].map((player) => player.name).join(", ")}</p>
+      </div>
+      <StrengthMeter teamSum={teamSum} target={draft.target} delta={delta}
+        overTarget={remaining === 0 && delta > 0} remaining={remaining}
+        requiredPicks={draft.requiredPicks} selectedCount={selected.length} />
+      <label className="grid gap-1 text-sm">
+        Motivo (opcional)
+        <input name="reason" maxLength={300} className={darkControl} disabled={pending} />
+      </label>
+      {state?.status === "error" && <p role="alert" className={darkAlertWarn}>{state.error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={darkBtnSecondary} onClick={onClose} disabled={pending}>Fechar</button>
+        <button type="submit" className={darkBtnPrimary} disabled={pending || hasIneligiblePick}>
+          {pending ? "Salvando..." : "Confirmar escolhas"}
+        </button>
+      </div>
+    </form>
   );
 }

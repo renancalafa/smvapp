@@ -51,6 +51,7 @@ const ACTION_LABELS: Record<string, string> = {
   BIRTHDAY_DRAFT_CREATED: "Panela criada",
   BIRTHDAY_SELECTION_OPENED: "Janela da panela aberta",
   BIRTHDAY_SELECTION_CLOSED: "Janela da panela fechada",
+  BIRTHDAY_PICKS_CHOSEN_ON_BEHALF: "Escolhas da panela em nome do aniversariante",
   BIRTHDAY_PICKS_UPDATED: "Escolhas da panela atualizadas",
   BIRTHDAY_DRAFT_CONFIRMED: "Panela confirmada pelo aniversariante",
   BIRTHDAY_DRAFT_SUBMITTED: "Panela enviada ao admin",

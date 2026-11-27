@@ -20,6 +20,7 @@ import {
 import { writeAuditLog } from "@/server/audit";
 import type { Viewer } from "@/server/auth/dal";
 import { db } from "@/server/db";
+import { lockSession } from "@/server/modules/sessions/engine";
 import { UserFacingError } from "@/server/errors";
 import { planDraw } from "@/domain/draw/balance";
 
@@ -29,6 +30,15 @@ const REASON_MAX = 300;
 
 function trimReason(reason: string): string {
   return reason.trim().replace(/\s+/g, " ");
+}
+
+// Serialize picks, confirmations and window changes with each other and session closure.
+function withBirthdaySession<T>(viewer: Viewer, sessionId: string, work: (tx: Tx) => Promise<T>) {
+  return db.$transaction(async (tx) => {
+    const session = await lockSession(tx, sessionId);
+    if (session?.groupId !== viewer.group.id) throw new UserFacingError("Sessão não encontrada.");
+    return work(tx);
+  });
 }
 
 async function loadSessionRoster(tx: Tx, groupId: string, sessionId: string) {
@@ -127,7 +137,7 @@ export async function createOrResetBirthdayDraft(
 ) {
   if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
 
-  return db.$transaction(async (tx) => {
+  return withBirthdaySession(viewer, sessionId, async (tx) => {
     const { session, regs } = await loadSessionRoster(tx, viewer.group.id, sessionId);
     const eligible = eligibleCelebrantSet(regs);
     try {
@@ -219,7 +229,7 @@ export async function createOrResetBirthdayDraft(
 
 export async function openBirthdaySelectionWindow(viewer: Viewer, sessionId: string) {
   if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
-  return db.$transaction(async (tx) => {
+  return withBirthdaySession(viewer, sessionId, async (tx) => {
     const draft = await tx.birthdayDraft.findUnique({ where: { gameSessionId: sessionId } });
     if (!draft) throw new UserFacingError("Crie a panela antes de abrir a janela.");
     if (draft.status === "CANCELLED") throw new UserFacingError("Panela cancelada.");
@@ -261,7 +271,7 @@ export async function openBirthdaySelectionWindow(viewer: Viewer, sessionId: str
 
 export async function closeBirthdaySelectionWindow(viewer: Viewer, sessionId: string) {
   if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
-  return db.$transaction(async (tx) => {
+  return withBirthdaySession(viewer, sessionId, async (tx) => {
     const draft = await tx.birthdayDraft.findUnique({ where: { gameSessionId: sessionId } });
     if (!draft) throw new UserFacingError("Panela não encontrada.");
     if (!draft.selectionWindowOpen) return { alreadyClosed: true as const };
@@ -292,7 +302,33 @@ export async function setBirthdayPicks(
   pickMemberIds: string[],
   expectedVersion: number,
 ) {
-  return db.$transaction(async (tx) => {
+  return saveBirthdayPicks(viewer, sessionId, pickMemberIds, expectedVersion);
+}
+
+export async function chooseBirthdayPicksOnBehalf(
+  viewer: Viewer,
+  sessionId: string,
+  input: { celebrantMemberId: string; pickMemberIds: string[]; expectedVersion: number; reason?: string },
+) {
+  if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
+  const reason = trimReason(input.reason ?? "");
+  if (reason.length > REASON_MAX) {
+    throw new UserFacingError(`Informe um motivo de até ${REASON_MAX} caracteres.`);
+  }
+  return saveBirthdayPicks(viewer, sessionId, input.pickMemberIds, input.expectedVersion, {
+    celebrantMemberId: input.celebrantMemberId,
+    reason: reason || undefined,
+  });
+}
+
+async function saveBirthdayPicks(
+  viewer: Viewer,
+  sessionId: string,
+  pickMemberIds: string[],
+  expectedVersion: number,
+  onBehalf?: { celebrantMemberId: string; reason?: string },
+) {
+  return withBirthdaySession(viewer, sessionId, async (tx) => {
     const { session, regs } = await loadSessionRoster(tx, viewer.group.id, sessionId);
     const draft = await tx.birthdayDraft.findUnique({
       where: { gameSessionId: sessionId },
@@ -308,9 +344,13 @@ export async function setBirthdayPicks(
     if (draft.version !== expectedVersion) {
       throw new UserFacingError("A panela mudou. Atualize a página e tente de novo.");
     }
-    const isCelebrant = draft.celebrants.some((c) => c.memberId === viewer.member.id);
-    if (!isCelebrant) throw new UserFacingError("Só aniversariantes podem montar a panela.");
+    const beneficiaryId = onBehalf?.celebrantMemberId ?? viewer.member.id;
+    const isCelebrant = draft.celebrants.some((c) => c.memberId === beneficiaryId);
+    if (!onBehalf && !isCelebrant) throw new UserFacingError("Só aniversariantes podem montar a panela.");
 
+    if (onBehalf && (!isCelebrant || !eligibleCelebrantSet(regs).has(beneficiaryId))) {
+      throw new UserFacingError("Selecione um aniversariante elegível desta panela.");
+    }
     const celebrantIds = draft.celebrants.map((c) => c.memberId);
     const eligible = eligibleTeammateSet(regs);
     try {
@@ -338,7 +378,7 @@ export async function setBirthdayPicks(
       data: pickMemberIds.map((memberId) => ({
         birthdayDraftId: draft.id,
         memberId,
-        pickedByMemberId: viewer.member.id,
+        pickedByMemberId: beneficiaryId,
       })),
     });
     const newVersion = await bumpVersionClearApprovals(tx, draft.id, draft.version);
@@ -351,11 +391,12 @@ export async function setBirthdayPicks(
     await writeAuditLog(tx, {
       groupId: viewer.group.id,
       actorUserId: viewer.user.id,
-      action: "BIRTHDAY_PICKS_UPDATED",
+      action: onBehalf ? "BIRTHDAY_PICKS_CHOSEN_ON_BEHALF" : "BIRTHDAY_PICKS_UPDATED",
       entityType: "BirthdayDraft",
       entityId: draft.id,
       gameSessionId: sessionId,
-      after: { pickMemberIds, version: newVersion },
+      reason: onBehalf?.reason,
+      after: { pickMemberIds, version: newVersion, ...(onBehalf && { celebrantMemberId: beneficiaryId }) },
     });
     return { version: newVersion, unchanged: false as const };
   });
@@ -366,7 +407,7 @@ export async function confirmBirthdayDraft(
   sessionId: string,
   expectedVersion: number,
 ) {
-  return db.$transaction(async (tx) => {
+  return withBirthdaySession(viewer, sessionId, async (tx) => {
     const { session, regs } = await loadSessionRoster(tx, viewer.group.id, sessionId);
     const draft = await tx.birthdayDraft.findUnique({
       where: { gameSessionId: sessionId },
@@ -454,7 +495,7 @@ export async function confirmBirthdayDraft(
 
 export async function approveBirthdayDraft(viewer: Viewer, sessionId: string, note?: string) {
   if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
-  return db.$transaction(async (tx) => {
+  return withBirthdaySession(viewer, sessionId, async (tx) => {
     const { session, regs } = await loadSessionRoster(tx, viewer.group.id, sessionId);
     const draft = await tx.birthdayDraft.findUnique({
       where: { gameSessionId: sessionId },
@@ -538,7 +579,7 @@ export async function rejectBirthdayDraft(viewer: Viewer, sessionId: string, rea
   if (!cleaned || cleaned.length > REASON_MAX) {
     throw new UserFacingError(`Informe o motivo da rejeição (até ${REASON_MAX} caracteres).`);
   }
-  return db.$transaction(async (tx) => {
+  return withBirthdaySession(viewer, sessionId, async (tx) => {
     const draft = await tx.birthdayDraft.findUnique({ where: { gameSessionId: sessionId } });
     if (!draft) throw new UserFacingError("Panela não encontrada.");
     if (draft.status !== "SUBMITTED" && draft.status !== "FINALIZED") {
@@ -585,7 +626,7 @@ export async function cancelBirthdayDraft(viewer: Viewer, sessionId: string, rea
   if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
   const cleaned = trimReason(reason);
   if (!cleaned) throw new UserFacingError("Informe o motivo do cancelamento.");
-  return db.$transaction(async (tx) => {
+  return withBirthdaySession(viewer, sessionId, async (tx) => {
     const draft = await tx.birthdayDraft.findUnique({ where: { gameSessionId: sessionId } });
     if (!draft) throw new UserFacingError("Panela não encontrada.");
     if (draft.status === "CANCELLED") return;
@@ -819,7 +860,7 @@ export async function getCelebrantPanelaNav(
 export async function getPanelaAdminBundle(groupId: string, sessionId: string, viewerMemberId: string) {
   const session = await db.gameSession.findFirst({
     where: { id: sessionId, groupId },
-    select: { id: true },
+    select: { id: true, status: true },
   });
   if (!session) return null;
 
@@ -856,7 +897,7 @@ export async function getPanelaAdminBundle(groupId: string, sessionId: string, v
     .sort((a, b) => b.overall - a.overall || a.name.localeCompare(b.name));
 
   const draft = await getBirthdayDraftView(groupId, sessionId, viewerMemberId);
-  return { draft, rosterOptions };
+  return { draft, rosterOptions, sessionStatus: session.status };
 }
 
 /** Approved panela member ids for draw, or null. Re-validates eligibility. */

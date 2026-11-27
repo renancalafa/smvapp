@@ -8,6 +8,7 @@ import { isUuid } from "@/server/modules/members/validation";
 import {
   approveBirthdayDraft,
   cancelBirthdayDraft,
+  chooseBirthdayPicksOnBehalf,
   closeBirthdaySelectionWindow,
   confirmBirthdayDraft,
   createOrResetBirthdayDraft,
@@ -113,6 +114,30 @@ export async function setBirthdayPicksAction(
     };
   } catch (error) {
     return failure("setBirthdayPicksAction", error) as BirthdayPicksActionState;
+  }
+}
+
+export async function chooseBirthdayPicksOnBehalfAction(
+  _prev: BirthdayActionState,
+  formData: FormData,
+): Promise<BirthdayActionState> {
+  const viewer = await requireAdminAction();
+  const sessionId = formText(formData, "sessionId");
+  const celebrantMemberId = formText(formData, "celebrantMemberId");
+  const expectedVersion = Number(formText(formData, "expectedVersion"));
+  const pickMemberIds = formData.getAll("pickMemberId");
+  if (!isUuid(sessionId) || !isUuid(celebrantMemberId) || !Number.isSafeInteger(expectedVersion) ||
+      expectedVersion < 1 || !pickMemberIds.every((id): id is string => typeof id === "string" && isUuid(id))) {
+    return INVALID;
+  }
+  try {
+    const result = await chooseBirthdayPicksOnBehalf(viewer, sessionId, {
+      celebrantMemberId, expectedVersion, pickMemberIds, reason: formText(formData, "reason"),
+    });
+    refresh();
+    return { status: "done", message: result.unchanged ? "Seleção inalterada." : "Escolhas salvas." };
+  } catch (error) {
+    return failure("chooseBirthdayPicksOnBehalfAction", error);
   }
 }
 
