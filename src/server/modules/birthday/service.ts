@@ -807,7 +807,7 @@ export async function getBirthdayDraftView(
 
 /**
  * Celebrant-only nav entry. Null when the viewer is not a celebrant on any
- * non-cancelled draft in a nonterminal session. Server pages still enforce access independently.
+ * editable draft with an open selection window. Server pages enforce access independently.
  */
 export async function getCelebrantPanelaNav(
   groupId: string,

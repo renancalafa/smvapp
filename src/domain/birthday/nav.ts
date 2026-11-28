@@ -11,15 +11,14 @@ export type CelebrantPanelaDraftCandidate = {
   status: string;
   selectionWindowOpen: boolean;
   viewerConfirmed: boolean;
-  /** Prefer fresher drafts when scores tie. */
+  /** Prefer fresher drafts within the same confirmation state. */
   updatedAtMs: number;
 };
 
 export type CelebrantPanelaNavChoice = {
   sessionId: string;
   href: string;
-  /** Window open + BUILDING/REJECTED + viewer has not confirmed this version. */
-  attention: boolean;
+  attention: true;
   status: string;
 };
 
@@ -35,30 +34,23 @@ export function celebrantPanelaNeedsAttention(
   return !draft.viewerConfirmed;
 }
 
-function priorityScore(draft: CelebrantPanelaDraftCandidate): number {
-  if (celebrantPanelaNeedsAttention(draft)) return 400;
-  if (draft.status === "SUBMITTED") return 300;
-  if (draft.status === "BUILDING" || draft.status === "REJECTED") return 200;
-  if (draft.status === "FINALIZED") return 100;
-  return 0;
-}
-
 /**
- * Pick the best non-cancelled draft for a celebrant in a nonterminal session.
+ * Pick an open selection window for a celebrant in a nonterminal session.
  */
 export function chooseCelebrantPanelaNav(
   drafts: readonly CelebrantPanelaDraftCandidate[],
 ): CelebrantPanelaNavChoice | null {
   const eligible = drafts.filter(
     (d) =>
-      d.status !== "CANCELLED" &&
+      d.selectionWindowOpen &&
+      (d.status === "BUILDING" || d.status === "REJECTED") &&
       d.sessionStatus !== "FINISHED" &&
       d.sessionStatus !== "CANCELLED",
   );
   if (eligible.length === 0) return null;
 
   const ranked = [...eligible].sort((a, b) => {
-    const scoreDiff = priorityScore(b) - priorityScore(a);
+    const scoreDiff = Number(celebrantPanelaNeedsAttention(b)) - Number(celebrantPanelaNeedsAttention(a));
     if (scoreDiff !== 0) return scoreDiff;
     return b.updatedAtMs - a.updatedAtMs;
   });
@@ -66,7 +58,7 @@ export function chooseCelebrantPanelaNav(
   return {
     sessionId: best.sessionId,
     href: `/panela/${best.sessionId}`,
-    attention: celebrantPanelaNeedsAttention(best),
+    attention: true,
     status: best.status,
   };
 }

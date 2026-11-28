@@ -123,28 +123,6 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
         </section>
       )}
 
-      <section className="flex flex-col gap-4" aria-labelledby="session-list-heading">
-        <h2 id="session-list-heading" className={darkSectionLabel}>
-          Lista de presença
-        </h2>
-        <RegistrationList
-          title={`Confirmados · ${board.participants.length}/${board.capacity}`}
-          registrations={board.participants}
-          highlightMemberId={viewer.member.id}
-          empty="Ninguém confirmado ainda."
-          showCount={false}
-        />
-        <RegistrationList
-          title="Lista de espera"
-          registrations={board.waitlist}
-          highlightMemberId={viewer.member.id}
-          empty="Ninguém na lista de espera."
-        />
-        {board.declined.length > 0 && (
-          <p className={shellMuted}>{board.declined.length} avisaram que não vão.</p>
-        )}
-      </section>
-
       {draw && (
         <section className="flex flex-col gap-2" aria-labelledby="session-draw-heading">
           <h2 id="session-draw-heading" className={darkSectionLabel}>
@@ -153,6 +131,32 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
           <DrawSection draw={draw} sessionId={session.id} canVote={canVote} />
         </section>
       )}
+
+      <details className="group" aria-labelledby="session-attendance-heading">
+        <summary className={`${darkCard} cursor-pointer px-4 py-3 text-sm font-semibold text-smv-cream hover:ring-smv-gold/40 focus-visible:outline-2 focus-visible:outline-smv-gold`}>
+          <span id="session-attendance-heading">Lista de presença</span>
+          <span className="ml-2 text-smv-gold group-open:hidden" aria-hidden="true">Mostrar</span>
+          <span className="ml-2 hidden text-smv-gold group-open:inline" aria-hidden="true">Ocultar</span>
+        </summary>
+        <div className="mt-4 flex flex-col gap-4">
+          <RegistrationList
+            title={`Confirmados · ${board.participants.length}/${board.capacity}`}
+            registrations={board.participants}
+            highlightMemberId={viewer.member.id}
+            empty="Ninguém confirmado ainda."
+            showCount={false}
+          />
+          <RegistrationList
+            title="Lista de espera"
+            registrations={board.waitlist}
+            highlightMemberId={viewer.member.id}
+            empty="Ninguém na lista de espera."
+          />
+          {board.declined.length > 0 && (
+            <p className={shellMuted}>{board.declined.length} avisaram que não vão.</p>
+          )}
+        </div>
+      </details>
 
       {showMatches && live && (
         <section className="flex flex-col gap-2" aria-labelledby="session-matches-heading">

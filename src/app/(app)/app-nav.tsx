@@ -31,7 +31,7 @@ export type NavItem = {
   href: string;
   label: string;
   icon: NavIcon;
-  /** Celebrant action pending — gold attention styling (not a false CTA). */
+  /** Use gold attention styling for an open celebrant selection window. */
   attention?: boolean;
 };
 
@@ -304,19 +304,19 @@ function AdminSideNavGroup({
 
 function SideNavLink({ item, pathname }: { item: NavItem; pathname: string | null }) {
   const active = pathname !== null && isNavHrefActive(pathname, item.href);
-  const attention = Boolean(item.attention) && !active;
+  const attention = Boolean(item.attention);
   return (
     <li>
       <Link
         href={item.href}
         prefetch={navLinkPrefetch(item.href)}
         {...(active ? { "aria-current": "page" as const } : {})}
-        aria-label={attention ? `${item.label} — ação pendente` : undefined}
+        aria-label={attention ? `${item.label} — seleção aberta` : undefined}
         className={`relative flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold ${
-          active
-            ? "bg-smv-gold/15 text-smv-gold-bright ring-1 ring-smv-gold/35"
-            : attention
-              ? "smv-panela-nav-attention"
+          attention
+            ? "smv-panela-nav-attention"
+            : active
+              ? "bg-smv-gold/15 text-smv-gold-bright ring-1 ring-smv-gold/35"
               : "text-white/65 hover:bg-white/8 hover:text-smv-cream"
         }`}
       >

@@ -433,11 +433,14 @@ function uiHelperChecks() {
   const cancelled = { ...active, sessionId: "cancelled", sessionStatus: "CANCELLED" } as const;
   const nav = chooseCelebrantPanelaNav(candidates);
   check("open active Panela is visible", chooseCelebrantPanelaNav([active])?.sessionId === active.sessionId);
-  check("open finalized Panela is visible alongside history", chooseCelebrantPanelaNav([historical, finalizedOpen])?.sessionId === finalizedOpen.sessionId);
+  check("finalized and submitted drafts with closed windows are hidden", chooseCelebrantPanelaNav([historical, finalizedOpen, submitted]) === null);
+  check("configured Panela stays hidden until selection opens", chooseCelebrantPanelaNav([{ ...active, selectionWindowOpen: false }]) === null);
+  check("confirmed celebrant still gets a highlighted link while selection is open", chooseCelebrantPanelaNav([{ ...active, viewerConfirmed: true }])?.attention === true);
+  check("reopened selection gets a highlighted link", chooseCelebrantPanelaNav([{ ...active, status: "REJECTED" }])?.attention === true);
   check("finished Panela is hidden", chooseCelebrantPanelaNav([historical]) === null);
   check("cancelled session Panela is hidden even with pending attention", chooseCelebrantPanelaNav([cancelled]) === null);
   check("only historical Panelas are hidden", chooseCelebrantPanelaNav([historical, cancelled]) === null);
-  check("terminal sessions cannot outrank an eligible Panela", chooseCelebrantPanelaNav([historical, cancelled, submitted])?.sessionId === submitted.sessionId);
+  check("terminal sessions cannot outrank an eligible Panela", chooseCelebrantPanelaNav([historical, cancelled, active])?.sessionId === active.sessionId);
   check("cancelled Panela draft stays hidden in an open session", chooseCelebrantPanelaNav([{ ...active, status: "CANCELLED" }]) === null);
   check("nav prioriza ação pendente", nav?.sessionId === "needs-action" && nav.attention === true);
   check(

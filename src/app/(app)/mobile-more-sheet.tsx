@@ -175,7 +175,7 @@ export function MobileMoreSheet({
                 className={panela.attention ? `${itemClass} smv-panela-nav-attention` : itemClass}
                 onClick={onClose}
                 aria-current={isNavHrefActive(pathname, panela.href) ? "page" : undefined}
-                aria-label={panela.attention ? "Panela — ação pendente" : undefined}
+                aria-label={panela.attention ? "Panela — seleção aberta" : undefined}
               >
                 {panela.label}
               </Link>

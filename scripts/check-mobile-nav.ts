@@ -48,6 +48,8 @@ const appSource = (file: string) =>
 const layout = appSource("layout.tsx");
 const appNav = appSource("app-nav.tsx");
 const moreSheet = appSource("mobile-more-sheet.tsx");
+const historicalPanela = appSource("panela/[sessionId]/page.tsx");
+const playerSession = appSource("sessions/[sessionId]/page.tsx");
 check(
   "desktop and Mais use the same eligible Panela item",
   /const mobileItemsFull[^]*?\.\.\.\(panelaItem \? \[panelaItem\] : \[\]\)/.test(layout) &&
@@ -56,6 +58,21 @@ check(
     appNav.includes('items.filter((item) => item.icon !== "panela")') &&
     appNav.includes("panela={panela}") &&
     /\{panela \? \([^]*?href=\{panela.href\}/.test(moreSheet),
+);
+check(
+  "open Panela uses the animation class on desktop and in Mais",
+  /function SideNavLink[^]*?attention\s*\? "smv-panela-nav-attention"/.test(appNav) &&
+    /panela\.attention[^\n]*smv-panela-nav-attention/.test(moreSheet),
+);
+check(
+  "historical Panela route uses the existing draft view and authorization",
+  historicalPanela.includes("getBirthdayDraftView(viewer.group.id, sessionId, viewer.member.id)") &&
+    historicalPanela.includes('!draft.viewerIsCelebrant && viewer.member.role !== "ADMIN"') &&
+    !historicalPanela.includes("getCelebrantPanelaNav"),
+);
+check(
+  "player voting precedes the closed native attendance disclosure",
+  /id="session-draw-heading"[^]*?<details className="group" aria-labelledby="session-attendance-heading">\s*<summary[^]*?Lista de presença[^]*?<\/summary>[^]*?<RegistrationList/.test(playerSession),
 );
 check(
   "submenu admin: seção e itens",

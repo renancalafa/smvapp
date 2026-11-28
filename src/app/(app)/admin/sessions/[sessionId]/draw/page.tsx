@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { isActiveDecidedDraw } from "@/domain/nav/night-mode";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { EARLY_DRAW_REQUIREMENT, earlyDrawAllowed, planDraw } from "@/domain/draw/balance";
@@ -8,6 +9,7 @@ import {
   darkAlertWarn,
   darkBody,
   darkCardPad,
+  darkLinkCard,
   darkMuted,
   darkTitle,
 } from "@/lib/ui/dark-surfaces";
@@ -56,6 +58,14 @@ export default async function AdminDrawPage({ params }: { params: Promise<{ sess
   const timeZone = viewer.group.timezone;
   const live = board.phase !== "CANCELLED" && board.phase !== "CLOSED";
   const canCommand = live && !formation.hasMatches;
+  const canOperateMatches =
+    board.session.status !== "FINISHED" &&
+    board.session.status !== "CANCELLED" &&
+    isActiveDecidedDraw(draw && {
+      status: draw.status,
+      winningOptionId: draw.winningOptionId,
+      invalidatedAtMs: draw.invalidatedAt?.getTime() ?? null,
+    });
 
   const participants = formation.participants.length;
   const three = formation.teamSize * 3;
@@ -103,6 +113,14 @@ export default async function AdminDrawPage({ params }: { params: Promise<{ sess
             As partidas já começaram: o sorteio e os times são histórico e não mudam mais.
           </p>
         )}
+        {canOperateMatches && (
+            <Link
+              href={`/admin/sessions/${sessionId}/live`}
+              className={`${darkLinkCard} mt-3 w-fit ring-1 ring-smv-gold/30`}
+            >
+              Operar Partidas
+            </Link>
+          )}
       </div>
 
       <section className={`flex flex-col gap-3 ${darkCardPad}`}>

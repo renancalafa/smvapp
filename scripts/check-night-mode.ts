@@ -1,6 +1,7 @@
 // Regressão pura do modo exclusivo Rodada ↔ Ao Vivo.
 //
 //   npm run check:night-mode
+import { readFileSync } from "node:fs";
 import {
   isActiveDecidedDraw,
   nightNavItem,
@@ -14,6 +15,16 @@ const results: { name: string; ok: boolean; detail?: string }[] = [];
 function check(name: string, ok: boolean, detail?: string) {
   results.push({ name, ok, detail });
 }
+
+const adminDraw = readFileSync(
+  new URL("../src/app/(app)/admin/sessions/[sessionId]/draw/page.tsx", import.meta.url),
+  "utf8",
+);
+check(
+  "official draw gates the Operar Partidas link to the same session",
+  /const canOperateMatches\s*=[^;]*isActiveDecidedDraw\(/.test(adminDraw) &&
+    /\{canOperateMatches && \(\s*<Link\s+href=\{`\/admin\/sessions\/\$\{sessionId\}\/live`\}[^]*?Operar Partidas/.test(adminDraw),
+);
 
 const t0 = Date.parse("2026-11-01T21:00:00.000Z");
 const t1 = Date.parse("2026-11-08T21:00:00.000Z");
@@ -156,6 +167,14 @@ function draw(
         invalidatedAtMs: t2,
       }),
     ),
+  );
+  const official = draw({ gameSessionId: "inv", status: "DECIDED", winningOptionId: "opt-a" });
+  check("official draw has an active winner", isActiveDecidedDraw(official));
+  check("unresolved or missing winner blocks match operation",
+    !isActiveDecidedDraw({ ...official, status: "VOTING" }) &&
+    !isActiveDecidedDraw({ ...official, status: "TIED" }) &&
+    !isActiveDecidedDraw({ ...official, winningOptionId: null }) &&
+    !isActiveDecidedDraw(null),
   );
 }
 

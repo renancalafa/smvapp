@@ -35,7 +35,9 @@ export type NightNavMode =
   | { kind: "rodada"; finishedSessionId: string | null }
   | { kind: "ao_vivo"; liveSessionId: string };
 
-export function isActiveDecidedDraw(draw: NightModeDraw | null | undefined): boolean {
+export function isActiveDecidedDraw(
+  draw: Pick<NightModeDraw, "status" | "winningOptionId" | "invalidatedAtMs"> | null | undefined,
+): boolean {
   if (!draw) return false;
   if (draw.invalidatedAtMs != null) return false;
   return draw.status === "DECIDED" && draw.winningOptionId != null;
