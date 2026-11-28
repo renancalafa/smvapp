@@ -2,6 +2,7 @@ import "server-only";
 import { buildPushPayload, isExpiredSubscriptionStatus } from "@/domain/push/subscription";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { db } from "@/server/db";
+import { isUuid } from "@/server/modules/members/validation";
 import { suppressStalePriorityReminder } from "@/server/modules/sessions/priority-reminder";
 import { getVapidPublicKey, webPushSender, type PushSender } from "./push";
 
@@ -15,6 +16,7 @@ export const DISPATCH_MAX_ATTEMPTS = 5;
 export const DISPATCH_CLAIM_LEASE_MS = 30_000;
 export const DISPATCH_SCAN_LIMIT = 40;
 const LAST_ERROR_MAX = 500;
+const CANCELLABLE_SESSION_NOTICES = ["LIST_OPENED", "WAITLIST_PROMOTED", "PRIORITY_REMINDER"] as const;
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_CAP_MS = 60 * 60 * 1000;
 
@@ -62,7 +64,15 @@ type WorkItem = {
   p256dh: string;
   auth: string;
   deliveryId: string | null;
+  cancellableSessionId: string | null;
 };
+
+function cancellableSessionId(type: string, data: Prisma.JsonValue | null): string | null {
+  if (!CANCELLABLE_SESSION_NOTICES.some((notice) => notice === type)) return null;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const id = data.gameSessionId;
+  return typeof id === "string" && isUuid(id) ? id : null;
+}
 
 /** Ligado só com o valor exato "true". Ausente, vazio ou qualquer outra coisa = desligado. */
 export function isPushDispatchEnabled(env: DispatchEnv = process.env): boolean {
@@ -164,9 +174,22 @@ async function dispatchPendingUnsafe(options: DispatchOptions): Promise<Dispatch
   const timedSend = sendWithTimeout(send, options.sendTimeoutMs ?? DISPATCH_SEND_TIMEOUT_MS);
 
   const onlyNotificationId = options.onlyNotificationId?.trim();
+  // Session notices are generated before endsAt. Keep the inbox and delivery
+  // history, but exclude obsolete push work before applying the scan limit.
+  const cancelledSessions = await client.gameSession.findMany({
+    where: { status: "CANCELLED", endsAt: { gte: config.cutoff } },
+    select: { id: true },
+  });
+  const obsoleteNotices: Prisma.NotificationWhereInput[] = cancelledSessions.map(({ id }) => ({
+    type: { in: [...CANCELLABLE_SESSION_NOTICES] },
+    data: { equals: { url: `/sessions/${id}`, gameSessionId: id } },
+  }));
   const rows = await client.notification.findMany({
     where: {
       ...(onlyNotificationId ? { id: onlyNotificationId } : {}),
+      ...(obsoleteNotices.length ? {
+        AND: [{ OR: [{ data: { equals: Prisma.DbNull } }, { NOT: obsoleteNotices }] }],
+      } : {}),
       createdAt: { gte: config.cutoff },
       recipient: { disabledAt: null },
       OR: [
@@ -256,6 +279,7 @@ async function dispatchPendingUnsafe(options: DispatchOptions): Promise<Dispatch
         p256dh: subscription.p256dh,
         auth: subscription.auth,
         deliveryId: delivery?.id ?? null,
+        cancellableSessionId: cancellableSessionId(row.type, row.data),
       });
       if (work.length >= batchSize) break;
     }
@@ -273,6 +297,13 @@ async function dispatchPendingUnsafe(options: DispatchOptions): Promise<Dispatch
 
   await runPool(work, concurrency, async (item) => {
     if (Date.now() - started >= budgetMs) return;
+    if (item.cancellableSessionId && await client.gameSession.findFirst({
+      where: { id: item.cancellableSessionId, status: "CANCELLED" },
+      select: { id: true },
+    })) {
+      result.skipped += 1;
+      return;
+    }
     const deliveryId = await claimDelivery(client, item, now);
     if (!deliveryId) return;
     result.claimed += 1;

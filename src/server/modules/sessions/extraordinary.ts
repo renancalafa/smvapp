@@ -1,5 +1,6 @@
 import "server-only";
 import { civilDateToDb } from "@/domain/time/zoned";
+import type { Prisma } from "@/generated/prisma/client";
 import { writeAuditLog } from "@/server/audit";
 import type { Viewer } from "@/server/auth/dal";
 import { db } from "@/server/db";
@@ -178,6 +179,29 @@ export async function cancelExtraordinarySession(
   sessionId: string,
   reasonRaw: string,
 ): Promise<void> {
+  return cancelGameSession(viewer, sessionId, reasonRaw, "EXTRAORDINARY");
+}
+
+export async function getSessionCancellationImpact(tx: Prisma.TransactionClient, sessionId: string) {
+  const [registrations, waitlist, draws, matches, charges, cashTransactions] = await Promise.all([
+    tx.sessionRegistration.count({ where: { gameSessionId: sessionId } }),
+    tx.sessionRegistration.count({ where: { gameSessionId: sessionId, status: "WAITLISTED" } }),
+    tx.draw.count({ where: { gameSessionId: sessionId } }),
+    tx.match.count({ where: { gameSessionId: sessionId } }),
+    tx.charge.count({
+      where: { OR: [{ gameSessionId: sessionId }, { sessionRegistration: { gameSessionId: sessionId } }] },
+    }),
+    tx.cashTransaction.count({ where: { gameSessionId: sessionId } }),
+  ]);
+  return { registrations, waitlist, draws, matches, charges, cashTransactions };
+}
+
+export async function cancelGameSession(
+  viewer: Viewer,
+  sessionId: string,
+  reasonRaw: string,
+  requiredOrigin?: "EXTRAORDINARY",
+): Promise<void> {
   assertAdmin(viewer);
   const reason = reasonRaw.trim().replace(/\s+/g, " ");
   if (!reason) throw new UserFacingError("Informe o motivo do cancelamento.");
@@ -191,7 +215,7 @@ export async function cancelExtraordinarySession(
     if (!locked || locked.groupId !== viewer.group.id) {
       throw new UserFacingError("Sessão não encontrada.");
     }
-    if (locked.origin !== "EXTRAORDINARY") {
+    if (requiredOrigin && locked.origin !== requiredOrigin) {
       throw new UserFacingError("Só sessões extraordinárias podem ser canceladas por este fluxo.");
     }
     if (locked.status === "CANCELLED") {
@@ -200,17 +224,23 @@ export async function cancelExtraordinarySession(
     if (locked.status === "FINISHED") {
       throw new UserFacingError("Sessão encerrada não pode ser cancelada.");
     }
-    if (await participantsFrozen(tx, locked.id)) {
+    if (locked.startedAt || await participantsFrozen(tx, locked.id)) {
       throw new UserFacingError(
         "As partidas já começaram: não é possível cancelar esta sessão. Encerre pelo Modo Pelada se precisar.",
       );
+    }
+    if (locked.origin === "AUTOMATIC" && locked.status !== "SCHEDULED" && locked.status !== "OPEN") {
+      throw new UserFacingError("Só sessões automáticas agendadas ou abertas podem ser canceladas.");
+    }
+    const impact = await getSessionCancellationImpact(tx, locked.id);
+    if (impact.charges || impact.cashTransactions) {
+      throw new UserFacingError("A sessão tem cobranças ou movimentações de caixa vinculadas. Revise o financeiro antes de cancelar.");
     }
 
     const updated = await tx.gameSession.updateMany({
       where: {
         id: locked.id,
-        status: { notIn: ["CANCELLED", "FINISHED"] },
-        origin: "EXTRAORDINARY",
+        status: locked.status,
       },
       data: {
         status: "CANCELLED",
@@ -233,6 +263,7 @@ export async function cancelExtraordinarySession(
       reason,
       before: { status: locked.status },
       after: { status: "CANCELLED", cancelReason: reason },
+      metadata: impact,
     });
 
     const members = await tx.groupMember.findMany({
@@ -240,19 +271,17 @@ export async function cancelExtraordinarySession(
       select: { userId: true },
     });
     const dayLabel = formatSessionDay(locked);
-    for (const member of members) {
-      await tx.notification.create({
-        data: {
+    await tx.notification.createMany({
+        data: members.map((member) => ({
           groupId: viewer.group.id,
           recipientUserId: member.userId,
           type: "SESSION_CANCELLED",
           title: "Sessão cancelada",
-          body: `A sessão extraordinária de ${dayLabel} foi cancelada: ${reason}`,
+          body: `A sessão${locked.origin === "EXTRAORDINARY" ? " extraordinária" : ""} de ${dayLabel} foi cancelada: ${reason}`,
           data: { url: `/sessions/${locked.id}`, gameSessionId: locked.id },
           dedupeKey: `SESSION_CANCELLED:${locked.id}:${member.userId}`,
-        },
+        })),
       });
-    }
   }),
   );
 }

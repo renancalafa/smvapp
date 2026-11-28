@@ -92,6 +92,7 @@ export function FormError({ message }: { message?: string }) {
 
 export function SubmitButton({
   pending,
+  disabled = false,
   label,
   pendingLabel,
   variant = "primary",
@@ -99,6 +100,7 @@ export function SubmitButton({
   className,
 }: {
   pending: boolean;
+  disabled?: boolean;
   label: string;
   pendingLabel: string;
   variant?: "primary" | "secondary" | "danger";
@@ -114,7 +116,7 @@ export function SubmitButton({
     <button
       type="submit"
       form={form}
-      disabled={pending}
+      disabled={pending || disabled}
       className={`w-full ${variantClass}${className ? ` ${className}` : ""}`}
     >
       {pending ? pendingLabel : label}

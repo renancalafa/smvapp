@@ -46,10 +46,10 @@ export function formatCivilDateBr(date: CivilDate): string {
 
 /** HH:mm (1–2 dígitos na hora) → minutos desde meia-noite (0–1439). */
 export function parseMinuteOfDay(raw: string): number | null {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
+  const match = /^(\d{1,2}):(\d{2})$|^(\d{2})(\d{2})$/.exec(raw.trim());
   if (!match) return null;
-  const hour = Number(match[1]);
-  const minute = Number(match[2]);
+  const hour = Number(match[1] ?? match[3]);
+  const minute = Number(match[2] ?? match[4]);
   if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
   return hour * 60 + minute;

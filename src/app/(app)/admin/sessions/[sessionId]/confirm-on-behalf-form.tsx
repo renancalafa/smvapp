@@ -1,7 +1,7 @@
 "use client";
 
-import { useActionState } from "react";
-import { FormError, SelectField, SubmitButton, TextField } from "@/components/form-fields";
+import { useActionState, useState } from "react";
+import { FormError, SubmitButton, TextField } from "@/components/form-fields";
 import {
   darkAlertSuccess,
   darkAlertWarn,
@@ -10,7 +10,7 @@ import {
   darkMuted,
   darkTitleMd,
 } from "@/lib/ui/dark-surfaces";
-import { adminConfirmOnBehalfAction } from "@/server/modules/sessions/actions";
+import { adminConfirmOnBehalfAction, type SessionActionState } from "@/server/modules/sessions/actions";
 
 type Candidate = {
   value: string;
@@ -22,23 +22,8 @@ function sortByLabel(a: Candidate, b: Candidate) {
   return a.label.localeCompare(b.label, "pt-BR", { sensitivity: "base" });
 }
 
-function modalityGroups(candidates: Candidate[]) {
-  const monthly = candidates.filter((c) => c.modality === "MONTHLY").sort(sortByLabel);
-  const daily = candidates.filter((c) => c.modality === "DAILY").sort(sortByLabel);
-  const groups: { label: string; options: { value: string; label: string }[] }[] = [];
-  if (monthly.length > 0) {
-    groups.push({
-      label: "Mensalistas",
-      options: monthly.map(({ value, label }) => ({ value, label })),
-    });
-  }
-  if (daily.length > 0) {
-    groups.push({
-      label: "Diaristas",
-      options: daily.map(({ value, label }) => ({ value, label })),
-    });
-  }
-  return groups;
+function searchKey(value: string) {
+  return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("pt-BR").trim();
 }
 
 /** Confirmação normal em nome do jogador (mesmas regras de alocação do self-CONFIRM). */
@@ -51,8 +36,18 @@ export function ConfirmOnBehalfForm({
   candidates: Candidate[];
   note?: string;
 }) {
-  const [state, formAction, pending] = useActionState(adminConfirmOnBehalfAction, undefined);
-  const groups = modalityGroups(candidates);
+  const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const selectedIds = selected.filter((id) => candidates.some((candidate) => candidate.value === id));
+  const visible = candidates.filter((candidate) => searchKey(candidate.label).includes(searchKey(search))).sort(sortByLabel);
+  const [state, formAction, pending] = useActionState(async (previous: SessionActionState, data: FormData) => {
+    const result = await adminConfirmOnBehalfAction(previous, data);
+    if (result?.status === "done") {
+      setSelected([]);
+      setSearch("");
+    }
+    return result;
+  }, undefined);
 
   return (
     <form action={formAction} className={`flex flex-col gap-3 ${darkCardPad}`}>
@@ -64,19 +59,35 @@ export function ConfirmOnBehalfForm({
       </p>
       {note && <p className={darkAlertWarn}>{note}</p>}
       <input type="hidden" name="sessionId" value={sessionId} />
-      <SelectField
-        label="Jogador"
-        name="memberId"
-        required
-        defaultValue=""
-        options={[
-          {
-            value: "",
-            label: candidates.length ? "Escolha…" : "Ninguém pendente",
-          },
-        ]}
-        groups={groups}
-      />
+      {selectedIds.map((id) => <input key={id} type="hidden" name="memberId" value={id} />)}
+      {candidates.length > 0 && (
+        <fieldset className="flex flex-col gap-2" disabled={pending}>
+          <legend className={darkTitleMd}>Jogadores</legend>
+          <TextField
+            label="Buscar jogador"
+            name="playerSearch"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <p className={darkMuted} aria-live="polite">{selectedIds.length} selecionado(s)</p>
+          <div className="max-h-52 overflow-y-auto">
+            {visible.map((candidate) => (
+              <label key={candidate.value} className="flex min-h-10 items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedIds.includes(candidate.value)}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setSelected((ids) => checked ? [...ids, candidate.value] : ids.filter((id) => id !== candidate.value));
+                  }}
+                />
+                {candidate.label} · {candidate.modality === "MONTHLY" ? "Mensalista" : "Diarista"}
+              </label>
+            ))}
+            {visible.length === 0 && <p className={darkMuted}>Nenhum jogador encontrado.</p>}
+          </div>
+        </fieldset>
+      )}
       <TextField
         label="Motivo (opcional)"
         name="reason"
@@ -89,7 +100,7 @@ export function ConfirmOnBehalfForm({
       {candidates.length === 0 ? (
         <p className={darkMuted}>Não há jogadores ativos pendentes de confirmação.</p>
       ) : (
-        <SubmitButton pending={pending} label="Confirmar pelo jogador" pendingLabel="Confirmando…" />
+        <SubmitButton pending={pending} disabled={selectedIds.length === 0} label="Confirmar pelo jogador" pendingLabel="Confirmando…" />
       )}
     </form>
   );

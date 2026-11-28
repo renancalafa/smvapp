@@ -2,6 +2,7 @@
 //
 //   npm run check:admin-confirm-on-behalf
 import "dotenv/config";
+import { randomUUID } from "node:crypto";
 import { requireLocalDatabaseUrl } from "../src/domain/db/database-safety";
 import { AsyncLocalStorage } from "node:async_hooks";
 import nodeModule from "node:module";
@@ -28,17 +29,18 @@ const emptyModule = pathToFileURL(path.resolve("node_modules/next/dist/compiled/
     specifier === "server-only" ? { url: emptyModule, shortCircuit: true } : nextResolve(specifier, context),
 });
 
-const txStore = new AsyncLocalStorage<Tx>();
+const txStore = new AsyncLocalStorage<Tx | PrismaClient>();
 (globalThis as { prisma?: unknown }).prisma = new Proxy(
   {},
   {
     get(_target, property) {
       const tx = txStore.getStore();
       if (!tx) throw new Error("db usado fora de uma transação de teste.");
-      if (property === "$transaction") {
+      if (property === "$transaction" && !("$transaction" in tx)) {
         return <T>(run: (inner: Tx) => Promise<T>) => run(tx);
       }
-      return Reflect.get(tx, property);
+      const value = Reflect.get(tx, property);
+      return typeof value === "function" ? value.bind(tx) : value;
     },
   },
 );
@@ -100,6 +102,7 @@ async function main() {
     } catch (error) {
       if (!(error instanceof Rollback)) throw error;
     }
+    await batchRace(prisma, sessions);
   } finally {
     await prisma.$disconnect();
   }
@@ -110,8 +113,65 @@ async function main() {
     );
   }
   const failed = results.filter((r) => !r.ok).length;
-  console.log(`\n${results.length - failed}/${results.length} verificações passaram. Nada foi gravado (rollback).`);
+  console.log(`\n${results.length - failed}/${results.length} verificações passaram. Fixtures locais revertidas ou removidas.`);
   if (failed > 0) process.exit(1);
+}
+
+async function batchRace(prisma: PrismaClient, sessions: typeof import("../src/server/modules/sessions/service")) {
+  const group = await prisma.group.findFirstOrThrow({ orderBy: { createdAt: "asc" } });
+  const season = await prisma.season.findFirstOrThrow({ where: { groupId: group.id } });
+  const admin = await prisma.groupMember.findFirstOrThrow({
+    where: { groupId: group.id, role: "ADMIN", status: "ACTIVE" },
+    include: { user: true },
+  });
+  const [first, second] = await prisma.groupMember.findMany({
+    where: { groupId: group.id, role: "PLAYER", status: "ACTIVE" }, take: 2,
+  });
+  if (!first || !second) throw new SetupError("Precisa de dois jogadores ativos.");
+  const viewer = viewerOf(group, admin);
+  const session = await createOpenSession(prisma, group.id, season.id, { maxPlayers: 1, priorityOpen: false });
+  const registrationScope = { gameSessionId: session.id };
+  const cancellationNoticeScope = { type: "SESSION_CANCELLED" as const, dedupeKey: { startsWith: `SESSION_CANCELLED:${session.id}:` } };
+  const confirm = (memberIds: string[]) => txStore.run(prisma, () =>
+    sessions.adminConfirmBatchOnBehalf(viewer, session.id, { memberIds, reason: "Confirmação em lote" }),
+  );
+  try {
+    await expectRejected("batch with an unknown player is rejected", () =>
+      confirm([first.id, "00000000-0000-4000-8000-000000000001"]), "seleção 2");
+    check("rejected batch rolls back registrations and audit",
+      (await prisma.sessionRegistration.count({ where: registrationScope })) === 0 &&
+      (await prisma.auditLog.count({ where: registrationScope })) === 0);
+
+    await Promise.all([confirm([first.id, second.id, first.id]), confirm([second.id])]);
+    const rows = await prisma.sessionRegistration.findMany({ where: registrationScope });
+    check("concurrent overlapping batches do not duplicate or exceed capacity",
+      rows.length === 2 &&
+      rows.filter((row) => row.status === "PARTICIPANT" && row.attendance === "PRESENT").length === 1 &&
+      rows.filter((row) => row.status === "WAITLISTED" && row.attendance === null).length === 1);
+    check("concurrent confirmations audit each new player once with the shared reason",
+      (await prisma.auditLog.count({
+        where: { ...registrationScope, action: "REGISTRATION_ADMIN_CONFIRMED_ON_BEHALF", reason: "Confirmação em lote" },
+      })) === 2);
+    const { cancelGameSession } = await import("../src/server/modules/sessions/extraordinary");
+    await prisma.gameSession.update({
+      where: { id: session.id },
+      data: { origin: "AUTOMATIC", scheduledFor: new Date("2099-12-29T12:00:00Z") },
+    });
+    const cancel = () => txStore.run(prisma, () => cancelGameSession(viewer, session.id, "Chuva"));
+    const cancellations = await Promise.allSettled([cancel(), cancel()]);
+    check("concurrent automatic cancellations produce only one audit event",
+      cancellations.filter((result) => result.status === "fulfilled").length === 1 &&
+      (await prisma.auditLog.count({ where: { ...registrationScope, action: "SESSION_CANCELLED" } })) === 1 &&
+      (await prisma.notification.count({ where: cancellationNoticeScope })) > 0);
+  } finally {
+    await prisma.$transaction([
+      prisma.notificationDelivery.deleteMany({ where: { notification: cancellationNoticeScope } }),
+      prisma.notification.deleteMany({ where: cancellationNoticeScope }),
+      prisma.auditLog.deleteMany({ where: registrationScope }),
+      prisma.sessionRegistration.deleteMany({ where: registrationScope }),
+      prisma.gameSession.delete({ where: { id: session.id } }),
+    ]);
+  }
 }
 
 async function createOpenSession(
@@ -488,6 +548,100 @@ async function scenario(
       }),
     "votação iniciada",
   );
+  const { cancelGameSession, getSessionCancellationImpact } = await import("../src/server/modules/sessions/extraordinary");
+  const draws = await import("../src/server/modules/draws/service");
+  const matches = await import("../src/server/modules/matches/service");
+  await tx.gameSession.update({
+    where: { id: votingSession.id },
+    data: { origin: "AUTOMATIC", scheduledFor: new Date("2099-12-30T12:00:00Z") },
+  });
+  const activeDraw = await tx.draw.findFirstOrThrow({
+    where: { gameSessionId: votingSession.id },
+    include: { options: true },
+  });
+  await expectRejected("automatic cancellation requires admin", () =>
+    cancelGameSession(playerViewer, votingSession.id, "Teste"), "administrador");
+  await expectRejected("automatic cancellation requires a reason", () =>
+    cancelGameSession(adminViewer, votingSession.id, " "), "motivo");
+  await tx.gameSession.update({
+    where: { id: votingSession.id },
+    data: { startedAt: new Date() },
+  });
+  await expectRejected("automatic cancellation rejects a recorded kickoff", () =>
+    cancelGameSession(adminViewer, votingSession.id, "Teste"), "já começaram");
+  await tx.gameSession.update({ where: { id: votingSession.id }, data: { startedAt: null } });
+  const impact = await getSessionCancellationImpact(tx, votingSession.id);
+  check("automatic cancellation preview counts registration and draw",
+    impact.registrations === 1 && impact.draws === 1 && impact.matches === 0 &&
+    impact.charges === 0 && impact.cashTransactions === 0);
+  await cancelGameSession(adminViewer, votingSession.id, "Chuva");
+  const afterCancellation = await tx.gameSession.findUniqueOrThrow({ where: { id: votingSession.id } });
+  const preserved = await getSessionCancellationImpact(tx, votingSession.id);
+  check("automatic cancellation preserves history and produces one audit record",
+    afterCancellation.status === "CANCELLED" && afterCancellation.cancelReason === "Chuva" &&
+    preserved.registrations === impact.registrations && preserved.draws === impact.draws &&
+    (await tx.auditLog.count({ where: { gameSessionId: votingSession.id, action: "SESSION_CANCELLED" } })) === 1);
+  const staleNotice = await tx.notification.create({
+    data: {
+      groupId: group.id, recipientUserId: admin.user.id, type: "LIST_OPENED",
+      title: "Test", body: "Test", dedupeKey: randomUUID(),
+      data: { gameSessionId: votingSession.id, url: `/sessions/${votingSession.id}` },
+    },
+  });
+  await tx.pushSubscription.create({
+    data: { userId: admin.user.id, endpoint: `https://example.invalid/${randomUUID()}`, p256dh: "test", auth: "test" },
+  });
+  const { dispatchPending } = await import("../src/server/modules/notifications/dispatch");
+  const noticeResult = await dispatchPending({
+    db: tx,
+    onlyNotificationId: staleNotice.id,
+    env: { PUSH_DISPATCH_ENABLED: "true", DISPATCH_AFTER: "2026-01-01T00:00:00Z" },
+    send: async () => ({ ok: true }),
+  });
+  check("obsolete list-opening push is excluded without deleting its inbox history",
+    noticeResult.scanned === 0 && !noticeResult.reason &&
+    await tx.notification.count({ where: { id: staleNotice.id } }) === 1);
+  await expectRejected("cancelled automatic session rejects new confirmation", () =>
+    sessions.adminConfirmOnBehalf(adminViewer, votingSession.id, { memberId: monthly[1]!.id }), "cancelada");
+  await expectRejected("cancelled automatic session rejects votes", () =>
+    draws.castVote(adminViewer, votingSession.id, activeDraw.id, activeDraw.options[0]!.id), "cancelada");
+  await expectRejected("cancelled automatic session rejects voting finalization", () =>
+    draws.closeVoting(adminViewer, votingSession.id, activeDraw.id), "cancelada");
+  await expectRejected("cancelled automatic session rejects kickoff", () =>
+    matches.kickoffMatchWithTeams(adminViewer, votingSession.id, {
+      operationId: randomUUID(), expectedSequence: 1, teamAId: randomUUID(), teamBId: randomUUID(),
+    }), "permissão para operar partidas");
+
+  const scheduled = await createOpenSession(tx, group.id, season.id, { maxPlayers: 5, priorityOpen: true });
+  await tx.gameSession.update({
+    where: { id: scheduled.id },
+    data: { origin: "AUTOMATIC", status: "SCHEDULED", openedAt: null, scheduledFor: new Date("2099-12-31T12:00:00Z") },
+  });
+  const financialDate = new Date("2099-12-01T00:00:00Z");
+  const cycle = await tx.billingCycle.create({
+    data: {
+      groupId: group.id, referenceMonth: financialDate, freezesAt: financialDate,
+      monthlyFeeDueDate: financialDate, fieldPaymentDueDate: financialDate, fieldCostSnapshotCents: 100,
+    },
+  });
+  const cash = await tx.cashTransaction.create({
+    data: {
+      groupId: group.id, billingCycleId: cycle.id, gameSessionId: scheduled.id,
+      direction: "OUT", category: "OTHER_EXPENSE", amountCents: 100, occurredAt: financialDate,
+      reason: "Test cancellation preflight", createdByUserId: admin.user.id,
+    },
+  });
+  check("cancellation preview finds linked finance", (await getSessionCancellationImpact(tx, scheduled.id)).cashTransactions === 1);
+  await expectRejected("linked finance blocks cancellation", () =>
+    cancelGameSession(adminViewer, scheduled.id, "Chuva"), "movimentações de caixa");
+  check("finance rejection preserves session and cash",
+    (await tx.gameSession.findUniqueOrThrow({ where: { id: scheduled.id } })).status === "SCHEDULED" &&
+    await tx.cashTransaction.count({ where: { id: cash.id } }) === 1);
+  await tx.cashTransaction.delete({ where: { id: cash.id } });
+  await cancelGameSession(adminViewer, scheduled.id, "Chuva");
+  const scheduledCancelled = await tx.gameSession.findUniqueOrThrow({ where: { id: scheduled.id } });
+  check("scheduled automatic cancellation does not open registration",
+    scheduledCancelled.status === "CANCELLED" && scheduledCancelled.openedAt === null);
 
   // inativo
   const inactive = await tx.groupMember.findFirst({

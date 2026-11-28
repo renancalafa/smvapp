@@ -4,7 +4,6 @@ import { useState, type InputHTMLAttributes, type ReactNode } from "react";
 import { darkControl, darkHint, darkLabel } from "@/lib/ui/dark-surfaces";
 import {
   isCompleteBrDateMask,
-  isCompleteBrTimeMask,
   maskBrDateInput,
   maskBrTimeInput,
 } from "@/lib/br-datetime-mask";
@@ -115,8 +114,7 @@ export function BrTimeField({
     setValue(maskedDefault);
   }
 
-  const complete = isCompleteBrTimeMask(value);
-  const valid = !complete || parseMinuteOfDay(value) !== null;
+  const [invalid, setInvalid] = useState(false);
 
   return (
     <FieldShell label={label} hint={hint}>
@@ -127,24 +125,34 @@ export function BrTimeField({
         inputMode="numeric"
         autoComplete="off"
         spellCheck={false}
-        maxLength={5}
         placeholder="HH:mm"
         title="Horário 24h (HH:mm)"
-        pattern="\d{2}:\d{2}"
+        pattern="(?:[01][0-9]|2[0-3]):?[0-5][0-9]"
         required={required}
         disabled={disabled}
         value={value}
-        aria-invalid={complete && !valid}
-        onChange={(event) => setValue(maskBrTimeInput(event.target.value))}
-        onBlur={() => {
-          if (!value) return;
-          setValue(maskBrTimeInput(value));
+        aria-invalid={invalid}
+        onChange={(event) => {
+          setValue(event.target.value);
+          setInvalid(false);
+        }}
+        onInvalid={() => setInvalid(true)}
+        onBlur={(event) => {
+          const raw = event.currentTarget.value.trim();
+          const minute = parseMinuteOfDay(raw);
+          setInvalid(raw !== "" && minute === null);
+          if (minute !== null) {
+            setValue(`${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`);
+          } else {
+            setValue(raw);
+          }
+          rest.onBlur?.(event);
         }}
         className={`${darkControl}${className ? ` ${className}` : ""}${
-          complete && !valid ? " border-red-400/50 focus:border-red-400/70 focus:ring-red-400/20" : ""
+          invalid ? " border-red-400/50 focus:border-red-400/70 focus:ring-red-400/20" : ""
         }`}
       />
-      {complete && !valid ? (
+      {invalid ? (
         <span className="text-xs font-normal text-red-200/90">Horário inválido.</span>
       ) : null}
     </FieldShell>

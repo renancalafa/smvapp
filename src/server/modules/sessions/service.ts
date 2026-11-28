@@ -49,6 +49,7 @@ export async function withLockedSession<T>(
   groupId: string,
   sessionId: string,
   run: (tx: Tx, session: LockedSession, now: Date) => Promise<T>,
+  options?: { timeout: number },
 ): Promise<T> {
   return commitThenSchedulePush(
     db.$transaction(async (tx) => {
@@ -57,7 +58,7 @@ export async function withLockedSession<T>(
       const now = new Date();
       const session = await advanceLockedSession(tx, locked, now);
       return run(tx, session, now);
-    }),
+    }, options),
   );
 }
 
@@ -346,11 +347,25 @@ export async function adminConfirmOnBehalf(
   sessionId: string,
   input: { memberId: string; reason?: string | null },
 ): Promise<SelfResponseResult> {
+  const [result] = await adminConfirmBatchOnBehalf(viewer, sessionId, {
+    memberIds: [input.memberId],
+    reason: input.reason,
+  });
+  return result!;
+}
+
+export async function adminConfirmBatchOnBehalf(
+  viewer: Viewer,
+  sessionId: string,
+  input: { memberIds: string[]; reason?: string | null },
+): Promise<SelfResponseResult[]> {
   if (viewer.member.role !== "ADMIN") {
     throw new UserFacingError("Acesso restrito a administradores.");
   }
   const reason = (input.reason ?? "").trim().replace(/\s+/g, " ");
   if (reason.length > 300) throw new UserFacingError("O motivo pode ter no máximo 300 caracteres.");
+  const memberIds = [...new Set(input.memberIds)];
+  if (memberIds.length === 0) throw new UserFacingError("Escolha pelo menos um jogador.");
 
   return withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
     await assertListChangesAllowed(tx, session, now);
@@ -359,36 +374,46 @@ export async function adminConfirmOnBehalf(
       throw new UserFacingError("A lista desta sessão ainda não abriu.");
     }
 
-    const member = await tx.groupMember.findFirst({
-      where: { id: input.memberId, groupId: viewer.group.id },
+    const members = await tx.groupMember.findMany({
+      where: { id: { in: memberIds }, groupId: viewer.group.id },
       select: {
         id: true,
         status: true,
         modality: true,
-        user: { select: { username: true } },
+        user: { select: { username: true, name: true } },
       },
     });
-    if (!member) throw new UserFacingError("Jogador não encontrado.");
-    if (member.status !== "ACTIVE") {
-      throw new UserFacingError("Jogadores inativos não participam das sessões.");
+    const byId = new Map(members.map((member) => [member.id, member]));
+    const results: SelfResponseResult[] = [];
+    for (const [index, id] of memberIds.entries()) {
+      const member = byId.get(id);
+      if (!member) throw new UserFacingError(`Jogador da seleção ${index + 1} não encontrado.`);
+      if (member.status !== "ACTIVE") {
+        throw new UserFacingError(`${member.user.name}: jogadores inativos não participam das sessões.`);
+      }
+      if (votingStarted && !monthlyMayJoinWaitlistDuringVoting(session, now, member.modality)) {
+        throw new UserFacingError(
+          `${member.user.name}: votação iniciada. Use “Incluir excepcionalmente” ou “Promover” se precisar alterar a lista.`,
+        );
+      }
+      try {
+        results.push(await confirmMemberLocked(tx, session, now, {
+          groupId: viewer.group.id,
+          actorUserId: viewer.user.id,
+          member,
+          source: "ADMIN",
+          auditAction: "REGISTRATION_ADMIN_CONFIRMED_ON_BEHALF",
+          reason: reason || null,
+          targetUsername: member.user.username,
+          actorUsername: viewer.user.username,
+        }));
+      } catch (error) {
+        if (error instanceof UserFacingError) throw new UserFacingError(`${member.user.name}: ${error.message}`);
+        throw error;
+      }
     }
-    if (votingStarted && !monthlyMayJoinWaitlistDuringVoting(session, now, member.modality)) {
-      throw new UserFacingError(
-        "Votação iniciada. Use “Incluir excepcionalmente” ou “Promover” se precisar alterar a lista.",
-      );
-    }
-
-    return confirmMemberLocked(tx, session, now, {
-      groupId: viewer.group.id,
-      actorUserId: viewer.user.id,
-      member: { id: member.id, modality: member.modality },
-      source: "ADMIN",
-      auditAction: "REGISTRATION_ADMIN_CONFIRMED_ON_BEHALF",
-      reason: reason || null,
-      targetUsername: member.user.username,
-      actorUsername: viewer.user.username,
-    });
-  });
+    return results;
+  }, memberIds.length > 1 ? { timeout: 30_000 } : undefined);
 }
 
 // ---------------------------------------------------------------------------

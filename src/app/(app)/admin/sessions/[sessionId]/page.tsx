@@ -28,7 +28,8 @@ import {
   phaseDescription,
 } from "../../../sessions/format";
 import { RegistrationList } from "../../../sessions/registration-list";
-import { CancelExtraordinaryForm } from "./cancel-extraordinary-form";
+import { CancelSessionForm } from "./cancel-extraordinary-form";
+import { getSessionCancellationImpact } from "@/server/modules/sessions/extraordinary";
 import { ConfirmOnBehalfForm } from "./confirm-on-behalf-form";
 import { DevTestTools } from "./dev-tools";
 import { IncludeForm } from "./include-form";
@@ -61,11 +62,12 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
   const canChangeList =
     board.phase !== "CANCELLED" && board.phase !== "CLOSED" && !live?.participantsFrozen;
   const canMarkAttendance = session.status !== "FINISHED" && session.status !== "CANCELLED";
-  const canCancelExtraordinary =
-    session.origin === "EXTRAORDINARY" &&
-    board.phase !== "CANCELLED" &&
-    board.phase !== "CLOSED" &&
+  const canCancelSession =
+    (session.origin === "AUTOMATIC"
+      ? session.status === "SCHEDULED" || session.status === "OPEN"
+      : board.phase !== "CANCELLED" && board.phase !== "CLOSED") &&
     !live?.participantsFrozen;
+  const cancellationImpact = canCancelSession ? await getSessionCancellationImpact(db, session.id) : null;
   const hasFreeSpot = board.participants.length < board.capacity;
   const earlyDrawWaitlist = board.attendanceLocked && board.phase === "PRIORITY";
   const confirmable = earlyDrawWaitlist
@@ -276,7 +278,7 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
         names={board.removed.map((registration) => `${displayName(registration)} — ${registration.manualOverrideReason ?? ""}`)}
       />
 
-      {canCancelExtraordinary && <CancelExtraordinaryForm sessionId={session.id} />}
+      {cancellationImpact && <CancelSessionForm sessionId={session.id} impact={cancellationImpact} />}
 
       {process.env.NODE_ENV === "development" && (
         <DevTestToolsSection

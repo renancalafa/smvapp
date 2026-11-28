@@ -36,6 +36,7 @@ export const LOCKED_SESSION_SELECT = {
   overflowMode: true,
   openedAt: true,
   priorityClosedAt: true,
+  startedAt: true,
   finishedAt: true,
   muralOpenedAt: true,
   muralClosesAt: true,

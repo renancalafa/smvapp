@@ -7,7 +7,7 @@ import { formText } from "@/server/auth/validation";
 import { UserFacingError } from "@/server/errors";
 import { isUuid } from "@/server/modules/members/validation";
 import { resetSessionForDev, type DevResetLevel } from "./dev-reset";
-import { cancelExtraordinarySession, createExtraordinarySession } from "./extraordinary";
+import { cancelGameSession, createExtraordinarySession } from "./extraordinary";
 import {
   CANCEL_REASON_MAX_LENGTH,
   parseExtraordinaryForm,
@@ -16,7 +16,7 @@ import {
 } from "./extraordinary-input";
 import {
   ADMIN_RECLAIM_REQUIRED_MESSAGE,
-  adminConfirmOnBehalf,
+  adminConfirmBatchOnBehalf,
   adminIncludeMember,
   adminPromoteRegistration,
   adminRemoveRegistration,
@@ -149,20 +149,33 @@ export async function adminConfirmOnBehalfAction(
 ): Promise<SessionActionState> {
   const viewer = await requireAdminAction();
   const sessionId = formText(formData, "sessionId");
-  const memberId = formText(formData, "memberId");
+  const memberIds = [...new Set(formData.getAll("memberId").map((value) =>
+    typeof value === "string" ? value.trim() : "",
+  ))];
   const reasonRaw = formText(formData, "reason").trim().replace(/\s+/g, " ");
-  if (!isUuid(sessionId) || !isUuid(memberId)) {
-    return { status: "error", error: "Escolha o jogador a confirmar." };
+  if (!isUuid(sessionId) || memberIds.length === 0 || memberIds.some((id) => !isUuid(id))) {
+    return { status: "error", error: "Escolha os jogadores a confirmar." };
   }
   if (reasonRaw.length > REASON_MAX_LENGTH) {
     return { status: "error", error: `O motivo pode ter no máximo ${REASON_MAX_LENGTH} caracteres.` };
   }
   try {
-    const result = await adminConfirmOnBehalf(viewer, sessionId, {
-      memberId,
+    const results = await adminConfirmBatchOnBehalf(viewer, sessionId, {
+      memberIds,
       reason: reasonRaw || null,
     });
     refresh();
+    if (results.length > 1) {
+      const confirmed = results.filter((result) => result.status === "PARTICIPANT").length;
+      const reclaim = results.some((result) => result.needsAdminReclaim);
+      return {
+        status: "done",
+        message: `${confirmed} na lista de participantes · ${results.length - confirmed} na espera.${
+          reclaim ? ` ${ADMIN_RECLAIM_REQUIRED_MESSAGE}` : ""
+        }`,
+      };
+    }
+    const result = results[0]!;
     if (result.status === "PARTICIPANT") {
       return { status: "done", message: "Confirmado pelo jogador: entrou como participante." };
     }
@@ -280,8 +293,8 @@ export async function createExtraordinarySessionAction(
   redirect(`/admin/sessions/${sessionId}`);
 }
 
-/** ADMIN: cancela sessão extraordinária antes do gameplay. */
-export async function cancelExtraordinarySessionAction(
+/** ADMIN: cancela sessão antes do gameplay. */
+export async function cancelGameSessionAction(
   _previous: SessionActionState,
   formData: FormData,
 ): Promise<SessionActionState> {
@@ -289,15 +302,18 @@ export async function cancelExtraordinarySessionAction(
   const sessionId = formText(formData, "sessionId");
   const reason = formText(formData, "reason").trim().replace(/\s+/g, " ");
   if (!isUuid(sessionId)) return { status: "error", error: "Requisição inválida." };
+  if (formText(formData, "confirmCancellation") !== "yes") {
+    return { status: "error", error: "Confirme o cancelamento da sessão." };
+  }
   if (!reason) return { status: "error", error: `Informe o motivo (até ${CANCEL_REASON_MAX_LENGTH} caracteres).` };
   if (reason.length > CANCEL_REASON_MAX_LENGTH) {
     return { status: "error", error: `O motivo pode ter no máximo ${CANCEL_REASON_MAX_LENGTH} caracteres.` };
   }
   try {
-    await cancelExtraordinarySession(viewer, sessionId, reason);
+    await cancelGameSession(viewer, sessionId, reason);
     refresh();
-    return { status: "done", message: "Sessão extraordinária cancelada." };
+    return { status: "done", message: "Sessão cancelada." };
   } catch (error) {
-    return failure("cancelExtraordinarySessionAction", error);
+    return failure("cancelGameSessionAction", error);
   }
 }
