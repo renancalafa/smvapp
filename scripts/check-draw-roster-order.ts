@@ -54,6 +54,19 @@ check(
     .join(",") === "a,n",
 );
 
+check(
+  "níveis de 5 a 1, seguidos por jogadores sem snapshot em ordem pt-BR",
+  sortDrawRosterPlayers([
+    { memberId: "1", name: "Beto", strength: 1 },
+    { memberId: "z", name: "Zeca", strength: null },
+    { memberId: "5", name: "Érica", strength: 5 },
+    { memberId: "2", name: "Davi", strength: 2 },
+    { memberId: "4", name: "Álvaro", strength: 4 },
+    { memberId: "a", name: "Ícaro", strength: null },
+    { memberId: "3", name: "Caio", strength: 3 },
+  ]).map(({ memberId }) => memberId).join(",") === "5,4,3,2,1,a,z",
+);
+
 for (const result of results) {
   console.log(
     `${result.ok ? "ok  " : "FAIL"} ${result.name}${result.ok || !result.detail ? "" : ` (${result.detail})`}`,

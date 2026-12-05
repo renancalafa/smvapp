@@ -86,7 +86,13 @@ function defaultPair(board: LiveBoard): { teamAId: string; teamBId: string } | n
   return null;
 }
 
-export function LiveControls({ board }: { board: LiveBoard }) {
+export function LiveControls({
+  board,
+  drawStrengths,
+}: {
+  board: LiveBoard;
+  drawStrengths?: Readonly<Record<string, number>>;
+}) {
   // Bridge pós-apito até o poll trazer board.current; nunca sobrevive a FINISHED/histórico.
   const [bridgeMatch, setBridgeMatch] = useState<MatchView | null>(null);
   const historyIds = board.history.map((row) => row.id);
@@ -122,6 +128,7 @@ export function LiveControls({ board }: { board: LiveBoard }) {
     return (
       <CurrentMatchAdmin
         board={board}
+        drawStrengths={drawStrengths}
         match={current}
         onMatchEnded={() => setBridgeMatch(null)}
       />
@@ -134,6 +141,7 @@ export function LiveControls({ board }: { board: LiveBoard }) {
     <PreKickoffAdmin
       key={seedKey}
       board={board}
+      drawStrengths={drawStrengths}
       onKickoff={(match) => {
         if (match.status === "IN_PROGRESS" && !match.awaitingKickoff) {
           setBridgeMatch(match);
@@ -146,9 +154,11 @@ export function LiveControls({ board }: { board: LiveBoard }) {
 /** Placar único antes do apito: sugestão editável; só o apito persiste e inicia. */
 function PreKickoffAdmin({
   board,
+  drawStrengths,
   onKickoff,
 }: {
   board: LiveBoard;
+  drawStrengths?: Readonly<Record<string, number>>;
   onKickoff: (match: MatchView) => void;
 }) {
   const seed = defaultPair(board);
@@ -225,6 +235,7 @@ function PreKickoffAdmin({
           scoreA={0}
           scoreB={0}
           players={players}
+          drawStrengths={drawStrengths}
           awaitingKickoff
           teamsEditable
           selectedTeamSide={picking}
@@ -380,10 +391,12 @@ function TeamPickerSheet({
 
 function CurrentMatchAdmin({
   board,
+  drawStrengths,
   match: initial,
   onMatchEnded,
 }: {
   board: LiveBoard;
+  drawStrengths?: Readonly<Record<string, number>>;
   match: MatchView;
   onMatchEnded: () => void;
 }) {
@@ -427,6 +440,7 @@ function CurrentMatchAdmin({
         </div>
         <MatchScoreboardFromView
           match={match}
+          drawStrengths={drawStrengths}
           interactive={live}
           selectedPlayerId={live ? (eventPlayer?.memberId ?? subOutMemberId) : null}
           onScoreClick={

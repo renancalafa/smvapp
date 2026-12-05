@@ -71,9 +71,23 @@ export default async function AdminSessionLivePage({
           invalidatedAt: null,
           winningOptionId: { not: null },
         },
-        select: { id: true },
+        select: {
+          winningOption: {
+            select: {
+              teams: {
+                select: { players: { select: { memberId: true, strengthSnapshot: true } } },
+              },
+            },
+          },
+        },
       });
 
+  // Include the whole winning option so a borrowed player keeps their own snapshot.
+  const drawStrengths = Object.fromEntries(
+    (decidedDraw?.winningOption?.teams ?? []).flatMap(({ players }) =>
+      players.map(({ memberId, strengthSnapshot }) => [memberId, strengthSnapshot]),
+    ),
+  );
   const [board, finishBlock] = decidedDraw
     ? await Promise.all([
         getLiveBoard(viewer.group.id, session.id, now),
@@ -143,7 +157,7 @@ export default async function AdminSessionLivePage({
               Placar, cronômetro e eventos desta sessão — independente de outras peladas futuras.
             </p>
           </div>
-          <LiveControls key={board.sessionId} board={board} />
+          <LiveControls key={board.sessionId} board={board} drawStrengths={drawStrengths} />
           {finishBlock === null && <EndSessionForm sessionId={session.id} />}
         </>
       )}

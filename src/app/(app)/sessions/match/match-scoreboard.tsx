@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { TeamBadge } from "@/components/team-badge";
+import { compareDrawRosterPlayers } from "@/domain/draw/roster-order";
 import { activeMatchPlayers } from "@/domain/match/lineup";
 import { BIRTHDAY_TEAM_COLOR_HEX, jerseyForPosition } from "@/domain/team/colors";
 import type { MatchView } from "@/server/modules/matches/view";
@@ -46,6 +47,7 @@ export function MatchScoreboard({
   scoreA,
   scoreB,
   players,
+  drawStrengths,
   awaitingKickoff,
   interactive = false,
   teamsEditable = false,
@@ -60,6 +62,7 @@ export function MatchScoreboard({
   scoreA: number;
   scoreB: number;
   players: ScoreboardPlayer[];
+  drawStrengths?: Readonly<Record<string, number>>;
   awaitingKickoff: boolean;
   interactive?: boolean;
   teamsEditable?: boolean;
@@ -71,6 +74,16 @@ export function MatchScoreboard({
 }) {
   const teamAPlayers = players.filter((player) => player.teamId === teamA.id);
   const teamBPlayers = players.filter((player) => player.teamId === teamB.id);
+  if (drawStrengths) {
+    const withStrength = (player: ScoreboardPlayer) => ({
+      ...player,
+      strength: drawStrengths[player.memberId] ?? null,
+    });
+    const compare = (a: ScoreboardPlayer, b: ScoreboardPlayer) =>
+      compareDrawRosterPlayers(withStrength(a), withStrength(b));
+    teamAPlayers.sort(compare);
+    teamBPlayers.sort(compare);
+  }
   const playersClickable = Boolean(onPlayerClick) && (interactive || awaitingKickoff);
 
   return (
@@ -147,6 +160,7 @@ export function MatchScoreboard({
 /** Atalho a partir de MatchView. */
 export function MatchScoreboardFromView({
   match,
+  drawStrengths,
   interactive = false,
   teamsEditable = false,
   selectedTeamSide = null,
@@ -156,6 +170,7 @@ export function MatchScoreboardFromView({
   onTeamClick,
 }: {
   match: MatchView;
+  drawStrengths?: Readonly<Record<string, number>>;
   interactive?: boolean;
   teamsEditable?: boolean;
   selectedTeamSide?: Side | null;
@@ -183,6 +198,7 @@ export function MatchScoreboardFromView({
       scoreA={match.scoreA}
       scoreB={match.scoreB}
       players={activeMatchPlayers(match.players)}
+      drawStrengths={drawStrengths}
       awaitingKickoff={match.awaitingKickoff}
       interactive={interactive}
       teamsEditable={teamsEditable}
