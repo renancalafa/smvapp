@@ -23,7 +23,7 @@ const adminDraw = readFileSync(
 check(
   "official draw gates the Operar Partidas link to the same session",
   /const canOperateMatches\s*=[^;]*isActiveDecidedDraw\(/.test(adminDraw) &&
-    /\{canOperateMatches && \(\s*<Link\s+href=\{`\/admin\/sessions\/\$\{sessionId\}\/live`\}[^]*?Operar Partidas/.test(adminDraw),
+    adminDraw.includes("{canOperateMatches && <OperateMatchesLink sessionId={sessionId} />}"),
 );
 
 const t0 = Date.parse("2026-11-01T21:00:00.000Z");
@@ -52,6 +52,7 @@ function draw(
   return {
     invalidatedAtMs: null,
     winningOptionId: null,
+    hasMaterializedTeams: true,
     ...partial,
   };
 }
@@ -115,6 +116,14 @@ function draw(
   );
   check("DECIDED com winningOptionId → Ao Vivo", mode.kind === "ao_vivo" && mode.liveSessionId === "open-2");
   check("nav item Ao Vivo", nightNavItem(mode).href === "/live");
+  check(
+    "DECIDED sem times materializados mantém Rodada",
+    resolveNightNavMode(
+      [open],
+      [draw({ gameSessionId: open.id, status: "DECIDED", winningOptionId: "opt-a", hasMaterializedTeams: false })],
+      nowMs,
+    ).kind === "rodada",
+  );
 }
 
 {
@@ -281,7 +290,7 @@ function draw(
 }
 
 {
-  // Sessão futura com Draw DECIDED não deve abrir Ao Vivo nem roubar foco da atual.
+  // A preparação libera Ao Vivo, com prioridade para a sessão atual.
   const current = session({
     id: "extra-now",
     status: "IN_PROGRESS",
@@ -298,9 +307,20 @@ function draw(
     nowMs,
   );
   check(
-    "futura com DECIDED (sem partida ativa) → não abre Ao Vivo",
-    futureOnly.kind === "rodada",
+    "futura com times oficiais → Ao Vivo antes do apito",
+    futureOnly.kind === "ao_vivo" && futureOnly.liveSessionId === future.id,
   );
+
+  const nearest = { ...future, id: "nearer", startsAtMs: nowMs + 60_000 };
+  const otherSameStart = { ...nearest, id: "other" };
+  const next = resolveNightNavMode(
+    [future, otherSameStart, nearest],
+    [future, otherSameStart, nearest].map(({ id }) =>
+      draw({ gameSessionId: id, status: "DECIDED", winningOptionId: id }),
+    ),
+    nowMs,
+  );
+  check("sessões futuras: menor startsAt e desempate por ID", next.kind === "ao_vivo" && next.liveSessionId === nearest.id);
 
   const stolen = resolveNightNavMode(
     [current, future],
@@ -313,6 +333,17 @@ function draw(
   check(
     "atual + futura DECIDED → Ao Vivo fica na sessão já iniciada",
     stolen.kind === "ao_vivo" && stolen.liveSessionId === "extra-now",
+  );
+  check(
+    "votação na sessão atual não entrega o foco a uma futura",
+    resolveNightNavMode(
+      [current, future],
+      [
+        draw({ gameSessionId: current.id, status: "VOTING" }),
+        draw({ gameSessionId: future.id, status: "DECIDED", winningOptionId: "b" }),
+      ],
+      nowMs,
+    ).kind === "rodada",
   );
 
   const earlyKickoff = resolveNightNavMode(

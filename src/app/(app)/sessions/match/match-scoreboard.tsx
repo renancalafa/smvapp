@@ -75,7 +75,7 @@ export function MatchScoreboard({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2 sm:gap-3">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-1.5 sm:gap-3">
         <TeamIdentityCard
           team={teamA}
           align="left"
@@ -83,37 +83,24 @@ export function MatchScoreboard({
           editable={teamsEditable}
           onClick={onTeamClick ? () => onTeamClick("A") : undefined}
         />
-        <div className="flex flex-col items-center justify-center gap-1 px-1">
-          <div className="flex items-center justify-center gap-2 sm:gap-3">
-            <ScoreDigit
-              value={scoreA}
-              awaiting={awaitingKickoff}
-              interactive={interactive && !awaitingKickoff}
-              label={`Placar ${teamA.name}`}
-              onClick={onScoreClick ? () => onScoreClick("A") : undefined}
-            />
-            <span className="text-xl font-medium text-white/35 sm:text-2xl" aria-hidden="true">
-              ×
-            </span>
-            <ScoreDigit
-              value={scoreB}
-              awaiting={awaitingKickoff}
-              interactive={interactive && !awaitingKickoff}
-              label={`Placar ${teamB.name}`}
-              onClick={onScoreClick ? () => onScoreClick("B") : undefined}
-            />
-          </div>
-          {teamsEditable && (
-            <p className="text-center text-[11px] text-amber-200/90">Toque no time para trocar</p>
-          )}
-          {interactive && !awaitingKickoff && (
-            <p className="text-center text-[11px] text-smv-gold-bright/90">
-              Placar = gol · jogador = eventos
-            </p>
-          )}
-          {awaitingKickoff && onPlayerClick && (
-            <p className="text-center text-[11px] text-amber-100/90">Toque no jogador para substituir</p>
-          )}
+        <div className="flex items-center justify-center gap-1 sm:gap-3">
+          <ScoreDigit
+            value={scoreA}
+            awaiting={awaitingKickoff}
+            interactive={interactive && !awaitingKickoff}
+            label={`Placar ${teamA.name}`}
+            onClick={onScoreClick ? () => onScoreClick("A") : undefined}
+          />
+          <span className="text-xl font-medium text-white/35 sm:text-2xl" aria-hidden="true">
+            ×
+          </span>
+          <ScoreDigit
+            value={scoreB}
+            awaiting={awaitingKickoff}
+            interactive={interactive && !awaitingKickoff}
+            label={`Placar ${teamB.name}`}
+            onClick={onScoreClick ? () => onScoreClick("B") : undefined}
+          />
         </div>
         <TeamIdentityCard
           team={teamB}
@@ -122,6 +109,17 @@ export function MatchScoreboard({
           editable={teamsEditable}
           onClick={onTeamClick ? () => onTeamClick("B") : undefined}
         />
+        {teamsEditable && (
+          <p className="col-span-full text-center text-[11px] text-amber-200/90">Toque no time para trocar</p>
+        )}
+        {interactive && !awaitingKickoff && (
+          <p className="col-span-full text-center text-[11px] text-smv-gold-bright/90">
+            Placar = gol · jogador = eventos
+          </p>
+        )}
+        {awaitingKickoff && onPlayerClick && (
+          <p className="col-span-full text-center text-[11px] text-amber-100/90">Toque no jogador para substituir</p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-2 sm:gap-4">
@@ -222,7 +220,7 @@ function TeamIdentityCard({
         showLabel={false}
       />
       <span
-        className={`min-w-0 truncate text-sm font-semibold uppercase tracking-wide sm:text-base ${
+        className={`min-w-0 [overflow-wrap:anywhere] text-xs font-semibold sm:text-base sm:uppercase sm:tracking-wide ${
           team.kind === "BIRTHDAY" ? "text-smv-gold-bright" : "text-white"
         }`}
       >
@@ -231,11 +229,11 @@ function TeamIdentityCard({
     </>
   );
   const layout =
-    align === "right" ? "flex-row-reverse text-right" : "flex-row text-left";
+    align === "right" ? "sm:flex-row-reverse sm:text-right" : "sm:flex-row sm:text-left";
   const selectedRing = selected
     ? "ring-2 ring-smv-gold bg-smv-gold/15"
     : "ring-1 ring-white/15 bg-black/25";
-  const className = `flex min-h-[3.5rem] items-center gap-2 rounded-2xl px-3 py-2 ${layout} ${selectedRing}`;
+  const className = `flex min-h-[3.5rem] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-center sm:justify-start sm:gap-2 sm:px-3 ${layout} ${selectedRing}`;
   const style = { boxShadow: `inset 3px 0 0 ${accent.hex}` };
 
   if (editable && onClick) {
@@ -273,7 +271,7 @@ function ScoreDigit({
   onClick?: () => void;
 }) {
   const className =
-    "min-h-12 min-w-12 rounded-xl px-2 text-center text-4xl font-semibold tabular-nums sm:min-h-14 sm:min-w-14 sm:text-5xl";
+    "min-h-12 min-w-11 rounded-xl px-1 text-center text-3xl font-semibold tabular-nums sm:min-h-14 sm:min-w-14 sm:px-2 sm:text-5xl";
   if (awaiting) {
     return <span className={`${className} text-white/35`}>—</span>;
   }

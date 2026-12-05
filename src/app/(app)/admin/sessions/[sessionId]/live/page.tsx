@@ -14,6 +14,7 @@ import { requireAdmin } from "@/server/auth/dal";
 import { db } from "@/server/db";
 import { getLiveBoard } from "@/server/modules/matches/queries";
 import { isUuid } from "@/server/modules/members/validation";
+import { getSessionFinishBlock } from "@/server/modules/sessions/finish-eligibility";
 import { syncSessionsForRead } from "@/server/modules/sessions/sync";
 import {
   extraordinaryLabel,
@@ -28,8 +29,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * Controles de partida da sessão específica (ADMIN).
- * Independente do Ao Vivo global (/live), que só foca sessões live-eligible
- * (já iniciadas ou com cronômetro ligado) — evita vazamento de sessões futuras.
+ * Independente da seleção de sessão do Ao Vivo global (/live).
  */
 export default async function AdminSessionLivePage({
   params,
@@ -74,8 +74,12 @@ export default async function AdminSessionLivePage({
         select: { id: true },
       });
 
-  const board =
-    !closed && decidedDraw ? await getLiveBoard(viewer.group.id, session.id, now) : null;
+  const [board, finishBlock] = decidedDraw
+    ? await Promise.all([
+        getLiveBoard(viewer.group.id, session.id, now),
+        getSessionFinishBlock(db, session),
+      ])
+    : [null, null];
 
   return (
     <section className="flex flex-col gap-4 text-smv-cream">
@@ -130,9 +134,8 @@ export default async function AdminSessionLivePage({
         <>
           {beforeStart && (
             <p className={darkAlertWarn}>
-              Horário marcado ainda não começou ({formatTime(session.startsAt, timeZone)}). Controles
-              desta sessão estão liberados para o Admin operar o treino; o Ao Vivo público da barra só
-              aparece depois do início (ou após o primeiro apito).
+              Horário marcado ainda não chegou ({formatTime(session.startsAt, timeZone)}).
+              O cronômetro só começa com o apito inicial.
             </p>
           )}
           <div className={darkCardPad}>
@@ -141,7 +144,7 @@ export default async function AdminSessionLivePage({
             </p>
           </div>
           <LiveControls key={board.sessionId} board={board} />
-          <EndSessionForm sessionId={session.id} />
+          {finishBlock === null && <EndSessionForm sessionId={session.id} />}
         </>
       )}
     </section>

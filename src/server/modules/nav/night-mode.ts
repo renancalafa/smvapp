@@ -3,11 +3,11 @@ import { matchClockHasStarted, type KickoffTimestamps } from "@/domain/match/kic
 import {
   nightNavItem,
   resolveNightNavMode,
-  type NightModeDraw,
   type NightModeSession,
   type NightNavMode,
 } from "@/domain/nav/night-mode";
 import { db } from "@/server/db";
+import { officialDrawSelect, toNightModeDraw } from "@/server/modules/draws/official-teams";
 
 export type { NightNavMode };
 export { nightNavItem };
@@ -59,36 +59,27 @@ function toModeSession(session: {
  * Carrega só o necessário para Rodada ↔ Ao Vivo:
  * - sessões vivas (não FINISHED/CANCELLED)
  * - a FINISHED mais recente (para recap)
- * - draws de sessões não canceladas
- * Sem mudar a lógica de resolveNightNavMode.
+ * - sorteio decidido e materialização de times nas sessões vivas
  */
 export async function getNightNavMode(groupId: string, now = new Date()): Promise<NightNavMode> {
-  const [activeSessions, latestFinished, draws] = await Promise.all([
+  const [activeSessions, latestFinished] = await Promise.all([
     db.gameSession.findMany({
       where: {
         groupId,
         status: { in: ["SCHEDULED", "OPEN", "LOCKED", "IN_PROGRESS"] },
       },
-      select: sessionSelect,
+      select: {
+        ...sessionSelect,
+        draws: {
+          where: { invalidatedAt: null, status: "DECIDED" },
+          select: officialDrawSelect,
+        },
+      },
     }),
     db.gameSession.findFirst({
       where: { groupId, status: "FINISHED" },
       orderBy: [{ finishedAt: "desc" }, { id: "asc" }],
       select: sessionSelect,
-    }),
-    db.draw.findMany({
-      where: {
-        gameSession: {
-          groupId,
-          status: { not: "CANCELLED" },
-        },
-      },
-      select: {
-        gameSessionId: true,
-        status: true,
-        winningOptionId: true,
-        invalidatedAt: true,
-      },
     }),
   ]);
 
@@ -97,12 +88,7 @@ export async function getNightNavMode(groupId: string, now = new Date()): Promis
     sessions.push(toModeSession(latestFinished));
   }
 
-  const modeDraws: NightModeDraw[] = draws.map((draw) => ({
-    gameSessionId: draw.gameSessionId,
-    status: draw.status,
-    winningOptionId: draw.winningOptionId,
-    invalidatedAtMs: draw.invalidatedAt?.getTime() ?? null,
-  }));
+  const modeDraws = activeSessions.flatMap((session) => session.draws.map(toNightModeDraw));
 
   return resolveNightNavMode(sessions, modeDraws, now.getTime());
 }

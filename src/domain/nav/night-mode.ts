@@ -29,6 +29,7 @@ export type NightModeDraw = {
   invalidatedAtMs: number | null;
   status: NightDrawStatus;
   winningOptionId: string | null;
+  hasMaterializedTeams: boolean;
 };
 
 export type NightNavMode =
@@ -43,23 +44,18 @@ export function isActiveDecidedDraw(
   return draw.status === "DECIDED" && draw.winningOptionId != null;
 }
 
-/**
- * Elegível para Ao Vivo: sorteio DECIDED ativo, sessão não encerrada/cancelada,
- * já iniciada (ou com partida com cronômetro ligado), e ainda dentro da janela
- * de jogo (ou com partida ativa além da janela).
- *
- * Sessões futuras só com Draw DECIDED NÃO roubam o foco — evita vazamento de
- * panela/partida de outra data para o Ao Vivo enquanto se prepara uma sessão atual.
- */
+export function hasOfficialTeams(draw: NightModeDraw | null | undefined): boolean {
+  return isActiveDecidedDraw(draw) && draw?.hasMaterializedTeams === true;
+}
+
+/** Times oficiais habilitam Ao Vivo antes da janela; partidas ativas mantêm o foco após o limite. */
 export function isLiveEligibleSession(
   session: NightModeSession,
   draw: NightModeDraw | null | undefined,
   nowMs: number,
 ): boolean {
   if (session.status === "FINISHED" || session.status === "CANCELLED") return false;
-  if (!isActiveDecidedDraw(draw)) return false;
-  // Antes do startsAt: só aparece se já houver partida com relógio (kickoff antecipado).
-  if (nowMs < session.startsAtMs && !session.hasActiveMatch) return false;
+  if (!hasOfficialTeams(draw)) return false;
   return (
     decideInProgressSpectatorFocus({
       nowMs,
@@ -70,15 +66,31 @@ export function isLiveEligibleSession(
   );
 }
 
-/** Entre elegíveis, a de startsAt mais recente; empate por id estável. */
+/** Preserva o foco atual. Na preparação, escolhe a próxima sessão com times oficiais. */
 export function selectLiveNightSession(
   sessions: ReadonlyArray<NightModeSession>,
   drawsBySessionId: ReadonlyMap<string, NightModeDraw>,
   nowMs: number,
 ): NightModeSession | null {
+  const hasCurrentSession = sessions.some((session) =>
+    session.status !== "FINISHED" &&
+    session.status !== "CANCELLED" &&
+    (session.hasActiveMatch || (
+      session.startsAtMs <= nowMs && decideInProgressSpectatorFocus({ ...session, nowMs }) === "live"
+    )),
+  );
   const eligible = sessions
-    .filter((session) => isLiveEligibleSession(session, drawsBySessionId.get(session.id), nowMs))
-    .sort((a, b) => b.startsAtMs - a.startsAtMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    .filter((session) =>
+      (!hasCurrentSession || session.startsAtMs <= nowMs || session.hasActiveMatch) &&
+      isLiveEligibleSession(session, drawsBySessionId.get(session.id), nowMs),
+    )
+    .sort((a, b) => {
+      const aUpcoming = a.startsAtMs > nowMs && !a.hasActiveMatch;
+      const bUpcoming = b.startsAtMs > nowMs && !b.hasActiveMatch;
+      if (aUpcoming !== bUpcoming) return Number(aUpcoming) - Number(bUpcoming);
+      const byStart = aUpcoming ? a.startsAtMs - b.startsAtMs : b.startsAtMs - a.startsAtMs;
+      return byStart || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
   return eligible[0] ?? null;
 }
 
@@ -100,8 +112,8 @@ export function selectLatestFinishedSession(
 
 /**
  * Resolve o item exclusivo da navegação.
- * - Ao Vivo: Draw ativo DECIDED em sessão viva (não FINISHED/CANCELLED) ainda na janela
- *   de jogo, ou com partida com cronômetro ligado além da janela.
+ * - Ao Vivo: times oficiais em sessão não terminal, antes do limite de jogo
+ *   ou com partida ativa além desse limite.
  * - Caso contrário: Rodada (último FINISHED ou vazio).
  */
 export function resolveNightNavMode(

@@ -133,7 +133,17 @@ export function BrTimeField({
         value={value}
         aria-invalid={invalid}
         onChange={(event) => {
-          setValue(event.target.value);
+          const input = event.currentTarget;
+          const next = input.value;
+          if (next.length > 5 || next.replace(":", "").length > 4 || !/^\d*(?::\d*)?$/.test(next)) {
+            // Keep the caret anchored to the unchanged text to its right.
+            const suffixLength = next.length - (input.selectionEnd ?? next.length);
+            const caret = Math.max(0, value.length - suffixLength);
+            input.value = value;
+            input.setSelectionRange(caret, caret);
+            return;
+          }
+          setValue(next);
           setInvalid(false);
         }}
         onInvalid={() => setInvalid(true)}

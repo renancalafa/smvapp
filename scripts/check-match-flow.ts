@@ -249,6 +249,21 @@ async function dbScenario(
     select: { id: true },
   });
 
+  const { getSessionFinishBlock } = await import("../src/server/modules/sessions/finish-eligibility");
+  async function checkFinishRejected(label: string, message: string) {
+    const row = await tx.gameSession.findUniqueOrThrow({
+      where: { id: session.id },
+      select: { id: true, status: true },
+    });
+    check(`${label}: ação oculta`, (await getSessionFinishBlock(tx, row))?.includes(message) === true);
+    await sessions.endGameSession(adminViewer, session.id).then(
+      () => check(`${label}: comando rejeitado`, false),
+      (error: unknown) => check(`${label}: comando rejeitado`,
+        error instanceof UserFacingError && error.message.includes(message)),
+    );
+  }
+  await checkFinishRejected("sem sorteio", "times oficiais");
+
   const draw = await tx.draw.create({
     data: {
       gameSessionId: session.id,
@@ -287,6 +302,7 @@ async function dbScenario(
       votingClosedAt: new Date(),
     },
   });
+  await checkFinishRejected("sorteio decidido sem times materializados", "times oficiais");
 
   const sessionTeams: { id: string; position: number }[] = [];
   for (const drawTeam of option.teams) {
@@ -329,6 +345,21 @@ async function dbScenario(
   // Escolha livre no placar: Time 3 × Time 1 (não 1×2). Apito finaliza + inicia.
   const team3 = sessionTeams.find((t) => t.position === 3)!;
   const team1 = sessionTeams.find((t) => t.position === 1)!;
+
+  await checkFinishRejected("times oficiais sem partidas", "Inicie pelo menos");
+  const provisional = await matches.confirmMatchTeams(adminViewer, session.id, {
+    operationId: randomUUID(),
+    expectedSequence: 1,
+    teamAId: team3.id,
+    teamBId: team1.id,
+  });
+  check("partida provisória aguarda apito", provisional.awaitingKickoff);
+  await checkFinishRejected("partida provisória", "Inicie pelo menos");
+  await matches.cancelAwaitingMatch(adminViewer, session.id, {
+    operationId: randomUUID(),
+    matchId: provisional.id,
+    expectedVersion: provisional.version,
+  });
 
   check("antes do apito a lista não está congelada", !(await participantsFrozen(tx, session.id)));
   const reg = await tx.sessionRegistration.findFirstOrThrow({
@@ -679,6 +710,11 @@ async function dbScenario(
   });
   check("segunda partida finalizada", finished2.status === "FINISHED");
 
+  const beforeFinish = await tx.gameSession.findUniqueOrThrow({
+    where: { id: session.id },
+    select: { id: true, status: true },
+  });
+  check("partida apitada e finalizada libera a ação", (await getSessionFinishBlock(tx, beforeFinish)) === null);
   const ended = await sessions.endGameSession(adminViewer, session.id);
   try {
     await sessions.respondToSession(viewer(players[7]), session.id, "CONFIRM");
@@ -697,8 +733,7 @@ async function dbScenario(
     sessionRow.status === "FINISHED" && sessionRow.finishedAt !== null,
   );
 
-  const again = await sessions.endGameSession(adminViewer, session.id);
-  check("encerrar sessão é idempotente", again.alreadyFinished);
+  await checkFinishRejected("sessão encerrada", "já está encerrada");
 
   const boardAfter = await getLiveBoard(group.id, session.id);
   check(
@@ -721,6 +756,13 @@ async function dbScenario(
     "entre partidas / sessão encerrada: sem placar ativo",
     !!between && between.current === null && between.history.length === 2,
   );
+
+  // Exercise the terminal guard on the rollback fixture.
+  await tx.gameSession.update({
+    where: { id: session.id },
+    data: { status: "CANCELLED", finishedAt: null, cancelledAt: new Date(), cancelReason: "Fixture" },
+  });
+  await checkFinishRejected("sessão cancelada", "foi cancelada");
 }
 
 main()

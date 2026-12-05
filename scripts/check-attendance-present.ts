@@ -4,6 +4,7 @@
 //
 //   npm run check:attendance-present
 import "dotenv/config";
+import { createFinishedGameplay } from "./fixtures/finished-gameplay";
 import { requireLocalDatabaseUrl } from "../src/domain/db/database-safety";
 import { AsyncLocalStorage } from "node:async_hooks";
 import nodeModule from "node:module";
@@ -322,11 +323,15 @@ async function scenario(
   // Marca d1 ABSENT de novo para finance + mural
   await sessions.markAttendance(adminViewer, sessionId, d1Id, "ABSENT");
 
-  // 8) Encerrar + idempotência
+  // 8) Encerrar após uma partida e rejeitar nova tentativa.
+  await createFinishedGameplay(tx, sessionId, admin.user.id);
   const finished = await sessions.endGameSession(adminViewer, sessionId);
   check("encerrar sessão", finished.alreadyFinished === false);
-  const again = await sessions.endGameSession(adminViewer, sessionId);
-  check("encerrar idempotente", again.alreadyFinished === true);
+  await sessions.endGameSession(adminViewer, sessionId).then(
+    () => check("encerrar novamente é rejeitado", false),
+    (error: unknown) => check("encerrar novamente é rejeitado",
+      error instanceof UserFacingError && error.message.includes("já está encerrada")),
+  );
 
   // 9) markAttendance rejeitado após FINISHED
   let finishedBlocked = false;

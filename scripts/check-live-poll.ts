@@ -267,7 +267,6 @@ async function dbScenario(
       drawMinOptionDifference: 1,
       dailyFeeCents: 1000,
       venueName: "Teste live-poll (rollback)",
-      startedAt: startsAt,
     },
     select: { id: true },
   });
@@ -354,6 +353,15 @@ async function dbScenario(
   let liveFocus = { kind: "live" as const, session: focusSession };
 
   const waitingRev = await spectator.buildSpectatorRevision(liveFocus);
+  const beforeStart = new Date(startsAt.getTime() - 60_000);
+  const preStart = await spectator.getSpectatorLiveSnapshot(group.id, beforeStart, undefined, adminViewer);
+  check("times oficiais antes do horário: snapshot Ao Vivo sem partida iniciada",
+    preStart.state.kind === "live" &&
+    preStart.state.session.id === session.id &&
+    preStart.state.board.current === null &&
+    preStart.pollPhase === "waiting");
+  check("leitura antes do horário não cria partidas",
+    await tx.match.count({ where: { gameSessionId: session.id } }) === 0);
   check(
     "antes do apito: pollPhase waiting (10s)",
     waitingRev.pollPhase === "waiting" && pollIntervalMs(waitingRev.pollPhase) === 10_000,

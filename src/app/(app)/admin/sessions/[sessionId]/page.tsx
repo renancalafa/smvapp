@@ -17,6 +17,7 @@ import { getPanelaAdminBundle } from "@/server/modules/birthday/service";
 import { getLiveBoard } from "@/server/modules/matches/queries";
 import { isUuid } from "@/server/modules/members/validation";
 import { getSessionScoutBoard } from "@/server/modules/scouts/queries";
+import { getSessionFinishBlock } from "@/server/modules/sessions/finish-eligibility";
 import { getAdminRoster, getSessionBoard } from "@/server/modules/sessions/queries";
 import { syncSessionsForRead } from "@/server/modules/sessions/sync";
 import {
@@ -34,6 +35,7 @@ import { ConfirmOnBehalfForm } from "./confirm-on-behalf-form";
 import { DevTestTools } from "./dev-tools";
 import { IncludeForm } from "./include-form";
 import { EndSessionForm } from "./live/end-session-form";
+import { OperateMatchesLink } from "./operate-matches-link";
 import { RegistrationActions } from "./registration-actions";
 import { FinishedMatchCorrections } from "./finished-match-corrections";
 import { PanelaAdminPanel } from "./panela-admin-panel";
@@ -49,11 +51,12 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
   const now = new Date();
   const board = await getSessionBoard(viewer.group.id, sessionId, now);
   if (!board) notFound();
-  const [roster, live, scoutBoard, panela] = await Promise.all([
+  const [roster, live, scoutBoard, panela, finishBlock] = await Promise.all([
     getAdminRoster(viewer.group.id, board),
     getLiveBoard(viewer.group.id, sessionId, now),
     getSessionScoutBoard(viewer.group.id, sessionId),
     getPanelaAdminBundle(viewer.group.id, sessionId, viewer.member.id),
+    getSessionFinishBlock(db, board.session),
   ]);
 
   const { session } = board;
@@ -163,20 +166,7 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
 
       {board.phase !== "CANCELLED" && (
         <>
-          <Link
-            href={`/admin/sessions/${session.id}/live`}
-            className={`${darkLinkCard} ring-1 ring-smv-gold/30`}
-          >
-            <span>
-              <span className="block font-medium text-white">Operar partidas</span>
-              <span className={`block ${darkMuted}`}>
-                Cronômetro, placar e Rei da Mesa desta sessão (também antes do horário marcado)
-              </span>
-            </span>
-            <span aria-hidden="true" className="text-smv-gold-bright">
-              ›
-            </span>
-          </Link>
+          <OperateMatchesLink sessionId={session.id} />
           <Link href={`/admin/sessions/${session.id}/draw`} className={darkLinkCard}>
             <span>
               <span className="block font-medium text-white">Sorteio e votação</span>
@@ -211,7 +201,7 @@ export default async function AdminSessionPage({ params }: { params: Promise<{ s
         <FinishedMatchCorrections sessionId={session.id} history={live.history} />
       ) : null}
 
-      {session.status !== "FINISHED" && board.phase !== "CANCELLED" ? (
+      {finishBlock === null ? (
         <EndSessionForm sessionId={session.id} />
       ) : null}
 

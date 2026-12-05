@@ -2,6 +2,7 @@
 //
 //   npm run check:mural
 import "dotenv/config";
+import { createFinishedGameplay } from "./fixtures/finished-gameplay";
 import { requireLocalDatabaseUrl } from "../src/domain/db/database-safety";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
@@ -270,6 +271,7 @@ async function scenario(
     });
   }
 
+  await createFinishedGameplay(tx, session.id, admin.user.id);
   const first = await sessions.endGameSession(adminViewer, session.id);
   check("endSession abre mural", !first.alreadyFinished);
 
@@ -295,8 +297,11 @@ async function scenario(
     `count=${notifs.length}`,
   );
 
-  const second = await sessions.endGameSession(adminViewer, session.id);
-  check("endSession idempotente", second.alreadyFinished);
+  await sessions.endGameSession(adminViewer, session.id).then(
+    () => check("sessão encerrada não pode ser encerrada novamente", false),
+    (error: unknown) => check("sessão encerrada não pode ser encerrada novamente",
+      error instanceof UserFacingError && error.message.includes("já está encerrada")),
+  );
   const afterSecond = await tx.gameSession.findUniqueOrThrow({
     where: { id: session.id },
     select: { muralClosesAt: true },

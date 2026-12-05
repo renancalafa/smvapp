@@ -104,7 +104,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   return (
     <NightNavProvider initialNight={initialNight}>
       <div className="flex min-h-full flex-col bg-smv-navy-deep md:flex-row">
-        <aside className="hidden md:sticky md:top-0 md:flex md:h-dvh md:w-60 md:shrink-0 md:flex-col md:border-r md:border-white/10 md:bg-smv-navy md:p-4">
+        <aside className="hidden md:sticky md:top-0 md:flex md:h-dvh md:w-60 md:shrink-0 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:overscroll-y-contain md:border-r md:border-white/10 md:bg-smv-navy md:p-4">
           <Link
             href={paymentRestricted ? "/pagamentos" : "/"}
             aria-label="Início · Safadeza e Ma Vontade FC"

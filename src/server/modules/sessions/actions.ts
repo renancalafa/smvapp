@@ -224,13 +224,11 @@ export async function endSessionAction(
   const sessionId = formText(formData, "sessionId");
   if (!isUuid(sessionId)) return { status: "error", error: "Requisição inválida." };
   try {
-    const result = await endGameSession(viewer, sessionId);
+    await endGameSession(viewer, sessionId);
     refresh();
     return {
       status: "done",
-      message: result.alreadyFinished
-        ? "Esta sessão já estava encerrada."
-        : "Sessão encerrada. Resultados disponíveis no Histórico e em Ao Vivo.",
+      message: "Sessão encerrada. Resultados disponíveis no Histórico e na Rodada.",
     };
   } catch (error) {
     return failure("endSessionAction", error);

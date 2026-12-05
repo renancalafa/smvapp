@@ -841,12 +841,12 @@ function FinishForm({
 
             <div className={`grid grid-cols-[1fr_auto_1fr] items-center gap-3 ${darkInset}`}>
               <div className="min-w-0 text-center">
-                <p className="truncate text-sm font-medium text-white">{match.teamA.name}</p>
+                <p className="[overflow-wrap:anywhere] text-sm font-medium text-white">{match.teamA.name}</p>
                 <p className="mt-1 text-3xl font-semibold tabular-nums text-smv-gold">{match.scoreA}</p>
               </div>
               <p className="text-sm font-semibold text-white/40">×</p>
               <div className="min-w-0 text-center">
-                <p className="truncate text-sm font-medium text-white">{match.teamB.name}</p>
+                <p className="[overflow-wrap:anywhere] text-sm font-medium text-white">{match.teamB.name}</p>
                 <p className="mt-1 text-3xl font-semibold tabular-nums text-smv-gold">{match.scoreB}</p>
               </div>
             </div>

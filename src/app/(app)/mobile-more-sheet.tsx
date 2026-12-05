@@ -95,6 +95,16 @@ export function MobileMoreSheet({
   useEffect(() => {
     if (!open) return;
 
+    const desktop = window.matchMedia("(min-width: 48rem)");
+    if (desktop.matches) {
+      onClose();
+      return;
+    }
+    const closeOnDesktop = (event: MediaQueryListEvent) => {
+      if (event.matches) onClose();
+    };
+    desktop.addEventListener("change", closeOnDesktop);
+
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
@@ -136,6 +146,7 @@ export function MobileMoreSheet({
     document.addEventListener("keydown", onKeyDown);
     return () => {
       unlock();
+      desktop.removeEventListener("change", closeOnDesktop);
       document.removeEventListener("keydown", onKeyDown);
       returnFocusNode?.focus();
     };
@@ -147,11 +158,12 @@ export function MobileMoreSheet({
     "flex min-h-12 w-full items-center rounded-xl px-4 text-sm font-medium text-smv-cream transition-colors hover:bg-white/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold";
 
   return (
-    <div className="fixed inset-0 z-30 md:hidden" role="presentation">
+    <>
       <button
         type="button"
         aria-label="Fechar menu"
-        className="absolute inset-0 bg-black/55"
+        tabIndex={-1}
+        className="fixed inset-0 -z-10 bg-black/55"
         onClick={onClose}
       />
       <div
@@ -159,14 +171,22 @@ export function MobileMoreSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="absolute inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] mx-3 mb-2 overflow-hidden rounded-2xl border border-white/10 bg-smv-navy-card shadow-2xl shadow-black/50 ring-1 ring-white/5"
+        className="relative mb-2 ml-[max(0.75rem,env(safe-area-inset-left))] mr-[max(0.75rem,env(safe-area-inset-right))] flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-smv-navy-card shadow-2xl shadow-black/50 ring-1 ring-white/5"
       >
-        <div className="border-b border-white/10 px-4 py-3">
+        <div className="relative shrink-0 border-b border-white/10 py-3 pl-4 pr-12">
           <p id={titleId} className="text-sm font-semibold text-smv-cream">
             Mais
           </p>
+          <button
+            type="button"
+            aria-label="Fechar menu"
+            className="absolute inset-y-0 right-0 grid min-w-11 place-items-center rounded-lg text-xl text-white/70 hover:bg-white/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-smv-gold"
+            onClick={onClose}
+          >
+            <span aria-hidden="true">×</span>
+          </button>
         </div>
-        <ul className="flex flex-col gap-1 p-2">
+        <ul className="min-h-0 space-y-1 overflow-x-hidden overflow-y-auto overscroll-y-contain p-2">
           {panela ? (
             <li>
               <Link
@@ -243,6 +263,6 @@ export function MobileMoreSheet({
           </li>
         </ul>
       </div>
-    </div>
+    </>
   );
 }

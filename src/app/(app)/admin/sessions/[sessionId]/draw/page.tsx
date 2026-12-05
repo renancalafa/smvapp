@@ -9,7 +9,6 @@ import {
   darkAlertWarn,
   darkBody,
   darkCardPad,
-  darkLinkCard,
   darkMuted,
   darkTitle,
 } from "@/lib/ui/dark-surfaces";
@@ -30,6 +29,7 @@ import { syncSessionsForRead } from "@/server/modules/sessions/sync";
 import { drawStatusText } from "../../../../sessions/draw/draw-section";
 import { OptionCard } from "../../../../sessions/draw/option-card";
 import { extraordinaryLabel, formatDateTime, formatSessionTitle } from "../../../../sessions/format";
+import { OperateMatchesLink } from "../operate-matches-link";
 import {
   CloseVotingForm,
   GenerateDrawForm,
@@ -113,15 +113,9 @@ export default async function AdminDrawPage({ params }: { params: Promise<{ sess
             As partidas já começaram: o sorteio e os times são histórico e não mudam mais.
           </p>
         )}
-        {canOperateMatches && (
-            <Link
-              href={`/admin/sessions/${sessionId}/live`}
-              className={`${darkLinkCard} mt-3 w-fit ring-1 ring-smv-gold/30`}
-            >
-              Operar Partidas
-            </Link>
-          )}
       </div>
+
+      {canOperateMatches && <OperateMatchesLink sessionId={sessionId} />}
 
       <section className={`flex flex-col gap-3 ${darkCardPad}`}>
         <h2 className="font-medium text-white">Formação</h2>

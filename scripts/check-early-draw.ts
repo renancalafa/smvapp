@@ -86,7 +86,7 @@ async function main() {
     await import("../src/domain/draw/balance");
   const { ATTENDANCE_LOCKED_MESSAGE } = await import("../src/server/modules/sessions/engine");
   const { UserFacingError } = await import("../src/server/errors");
-  const ADMIN_LOCKED_MESSAGE = "Votação iniciada. Use “Incluir excepcionalmente” ou “Promover” se precisar alterar a lista.";
+  const ADMIN_LOCKED_MESSAGE = "votação iniciada. Use “Incluir excepcionalmente” ou “Promover” se precisar alterar a lista.";
 
   async function expectRejected(name: string, run: () => Promise<unknown>, message?: string) {
     try {
@@ -404,7 +404,7 @@ async function main() {
     await expectRejected(
       "Confirmar pelo jogador: diarista continua travado",
       () => confirmOnBehalf(d2),
-      ADMIN_LOCKED_MESSAGE,
+      `${d2.user.name}: ${ADMIN_LOCKED_MESSAGE}`,
     );
 
     // Vaga livre durante o sorteio: nada é promovido sozinho.
@@ -464,7 +464,7 @@ async function main() {
     await expectRejected(
       "depois do prazo: Confirmar pelo jogador volta a ser travado",
       () => confirmOnBehalf(m9),
-      ADMIN_LOCKED_MESSAGE,
+      `${m9.user.name}: ${ADMIN_LOCKED_MESSAGE}`,
     );
     const afterDeadline = await tx.gameSession.findUniqueOrThrow({
       where: { id: sessionId },

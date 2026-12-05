@@ -16,6 +16,7 @@ import {
   reconcileDailyFeeChargeForAttendanceInTx,
 } from "@/server/modules/finance/daily-charges";
 import { openMuralForFinishedSession } from "@/server/modules/mural/open";
+import { getSessionFinishBlock } from "./finish-eligibility";
 import {
   advanceLockedSession,
   allocationPhase,
@@ -704,27 +705,8 @@ export type EndGameSessionResult = { finishedAt: Date; alreadyFinished: boolean 
  */
 export async function endGameSession(viewer: Viewer, sessionId: string): Promise<EndGameSessionResult> {
   return withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
-    if (session.status === "CANCELLED") throw new UserFacingError("Esta sessão foi cancelada.");
-
-    if (session.status === "FINISHED") {
-      const row = await tx.gameSession.findUniqueOrThrow({
-        where: { id: session.id },
-        select: { finishedAt: true, chargesGeneratedAt: true, muralOpenedAt: true, muralClosesAt: true },
-      });
-      const finishedAt = row.finishedAt ?? now;
-      session.finishedAt = finishedAt;
-      session.muralOpenedAt = row.muralOpenedAt;
-      session.muralClosesAt = row.muralClosesAt;
-      await openMuralForFinishedSession(tx, session, finishedAt);
-      if (!row.chargesGeneratedAt) {
-        await generateDailyFeeChargesInTx(tx, {
-          groupId: viewer.group.id,
-          sessionId: session.id,
-          actorUserId: viewer.user.id,
-        });
-      }
-      return { finishedAt, alreadyFinished: true };
-    }
+    const finishBlock = await getSessionFinishBlock(tx, session);
+    if (finishBlock) throw new UserFacingError(finishBlock);
 
     const openMatches = await tx.match.findMany({
       where: { gameSessionId: session.id, status: "IN_PROGRESS" },

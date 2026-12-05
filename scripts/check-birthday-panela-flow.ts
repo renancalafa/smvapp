@@ -270,6 +270,9 @@ async function scenario(
   );
 
   await birthday.openBirthdaySelectionWindow(adminViewer, session.id);
+  const openPanelaNav = await birthday.getCelebrantPanelaNav(group.id, c1Viewer.member.id);
+  check("Panela navigation links to the open selection",
+    openPanelaNav?.href === `/panela/${session.id}` && openPanelaNav.attention);
   await expectRejected(
     "não-celebrante não edita com janela aberta",
     () => birthday.setBirthdayPicks(otherViewer, session.id, others.slice(0, 4).map((p) => p.id), 1),
@@ -541,8 +544,8 @@ async function scenario(
   );
 
   const celebrantId = c1Viewer.member.id;
-  check("Panela navigation is visible before the session ends",
-    (await birthday.getCelebrantPanelaNav(group.id, celebrantId))?.sessionId === session.id);
+  check("Finalized Panela is absent from navigation before the session ends",
+    (await birthday.getCelebrantPanelaNav(group.id, celebrantId))?.sessionId !== session.id);
   await tx.gameSession.update({ where: { id: session.id }, data: { status: "FINISHED", finishedAt: new Date() } });
   await expectRejected("admin proxy rejects finished sessions", () => choose([], approved.version), "encerrada");
   check("finished session removes Panela navigation",

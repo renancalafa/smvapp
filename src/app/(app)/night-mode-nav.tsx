@@ -62,14 +62,15 @@ async function fetchNightSlot(): Promise<NightSlot | null> {
  */
 function useLiveNightSlot(initial: NightSlot): NightSlot {
   const pathname = usePathname();
-  const [night, setNight] = useState(initial);
+  const [night, setNight] = useState({ initialHref: initial.href, slot: initial });
+  const initialHref = initial.href;
 
   useEffect(() => {
     let cancelled = false;
     const apply = (next: NightSlot | null) => {
       if (cancelled || !next) return;
       startTransition(() => {
-        setNight(next);
+        setNight({ initialHref, slot: next });
       });
     };
 
@@ -86,9 +87,9 @@ function useLiveNightSlot(initial: NightSlot): NightSlot {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [pathname]);
+  }, [pathname, initialHref]);
 
-  return night;
+  return night.initialHref === initialHref ? night.slot : initial;
 }
 
 export function NightNavProvider({

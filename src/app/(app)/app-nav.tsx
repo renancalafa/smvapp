@@ -159,7 +159,7 @@ export function BottomNav({
   const primaryItems = items.filter((item) => item.icon !== "panela");
 
   return (
-    <>
+    <div className="fixed inset-x-0 bottom-0 z-40 flex max-h-[calc(100dvh-env(safe-area-inset-top)-0.5rem)] flex-col md:hidden">
       <MobileMoreSheet
         open={moreOpen}
         onClose={closeMore}
@@ -170,7 +170,7 @@ export function BottomNav({
       />
       <nav
         aria-label="Navegação principal"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-smv-navy/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        className="shrink-0 border-t border-white/10 bg-smv-navy/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
       >
         <ul
           className={
@@ -194,6 +194,7 @@ export function BottomNav({
                 <Link
                   href={item.href}
                   prefetch={navLinkPrefetch(item.href)}
+                  onClick={closeMore}
                   {...(active ? { "aria-current": "page" as const } : {})}
                   aria-label={attention ? `${item.label} — ação pendente` : undefined}
                   className={`relative flex min-h-16 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-[10px] font-medium leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-smv-gold focus-visible:ring-inset sm:text-xs ${
@@ -241,7 +242,7 @@ export function BottomNav({
           </li>
         </ul>
       </nav>
-    </>
+    </div>
   );
 }
 
