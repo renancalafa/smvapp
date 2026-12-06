@@ -7,6 +7,7 @@ import { generateTemporaryPassword, hashPassword } from "@/server/auth/password"
 import { db } from "@/server/db";
 import { UserFacingError } from "@/server/errors";
 import { ensureLateJoinMonthlyChargeInTx } from "@/server/modules/finance/late-join";
+import { commitThenSchedulePush } from "@/server/modules/notifications/schedule";
 import { releaseMemberFromUpcomingSessions } from "@/server/modules/sessions/service";
 import type { CreatePlayerInput, OwnProfileInput } from "./validation";
 
@@ -113,7 +114,7 @@ export async function setMemberStatus(
   memberId: string,
   status: MemberStatus,
 ): Promise<{ changed: boolean; releasedSessions: number }> {
-  return db.$transaction(async (tx) => {
+  const work = db.$transaction(async (tx) => {
     const member = await findManagedPlayer(tx, viewer, memberId);
     if (member.status === status) return { changed: false, releasedSessions: 0 };
 
@@ -153,6 +154,7 @@ export async function setMemberStatus(
         : 0;
     return { changed: true, releasedSessions };
   });
+  return status === "INACTIVE" ? commitThenSchedulePush(work) : work;
 }
 
 /**

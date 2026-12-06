@@ -8,6 +8,7 @@ import { dispatchPending } from "./dispatch";
  * não disparam push por acidente.
  */
 export const pushDispatchRuntime = {
+  dispatch: dispatchPending,
   after(task: () => void | Promise<void>): void {
     try {
       after(task);
@@ -20,7 +21,7 @@ export const pushDispatchRuntime = {
 /** Depois do commit. Nunca lança; falha de push fica no log. */
 export function schedulePushDispatch(): void {
   pushDispatchRuntime.after(async () => {
-    await dispatchPending();
+    await pushDispatchRuntime.dispatch();
   });
 }
 

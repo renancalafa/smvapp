@@ -78,6 +78,8 @@ async function main() {
   const schedule = await import("../src/server/modules/notifications/schedule");
   const engine = await import("../src/server/modules/sessions/engine");
   const sessions = await import("../src/server/modules/sessions/service");
+  const members = await import("../src/server/modules/members/service");
+  const recovery = await import("../src/app/api/cron/push/route");
 
   check("kill switch: ausente = desligado", !dispatch.isPushDispatchEnabled({}));
   check("kill switch: false = desligado", !dispatch.isPushDispatchEnabled({ PUSH_DISPATCH_ENABLED: "false" }));
@@ -100,6 +102,7 @@ async function main() {
 
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
   const defaultAfter = schedule.pushDispatchRuntime.after;
+  const defaultDispatch = schedule.pushDispatchRuntime.dispatch;
 
   try {
     try {
@@ -285,6 +288,60 @@ async function main() {
                 where: { notificationId: multiDevice.id, status: "SENT" },
               }) === 2);
 
+            const interrupted = await enqueue(alice.id, `interrupted:${alice.id}`, afterCutoff);
+            const leaseUntil = new Date(afterCutoff.getTime() + dispatch.DISPATCH_CLAIM_LEASE_MS);
+            await tx.notificationDelivery.create({
+              data: { notificationId: interrupted.id, subscriptionId: aliceSub.id, nextAttemptAt: leaseUntil },
+            });
+            const priorSecret = process.env.CRON_SECRET;
+            let recoveryCalls = 0;
+            const request = (secret?: string) => new Request("http://localhost/api/cron/push", {
+              method: "POST",
+              headers: secret ? { Authorization: `Bearer ${secret}` } : undefined,
+            });
+            const secret = randomUUID();
+            try {
+              schedule.pushDispatchRuntime.dispatch = async () => {
+                recoveryCalls++;
+                return dispatch.dispatchPending({
+                  ...dispatchOpts, onlyNotificationId: interrupted.id,
+                  now: leaseUntil, send: okSender,
+                });
+              };
+              delete process.env.CRON_SECRET;
+              const missingSecretResponse = await recovery.POST(request(secret));
+              process.env.CRON_SECRET = secret;
+              const unauthorized = await recovery.POST(request("invalid"));
+              check("worker sem segredo ou credencial correta não despacha",
+                missingSecretResponse.status === 401 && unauthorized.status === 401 && recoveryCalls === 0);
+              const beforeExpiry = await dispatch.dispatchPending({
+                ...dispatchOpts, onlyNotificationId: interrupted.id, send: okSender,
+              });
+              check("lease não vencido impede outro envio", beforeExpiry.claimed === 0);
+              const response = await recovery.POST(request(secret));
+              const body = await response.json();
+              check("worker recupera lease interrompido sem enviar novamente ao mesmo aparelho",
+                response.status === 200 && response.headers.get("cache-control") === "no-store" &&
+                body.dispatch.sent === 2 && await tx.notificationDelivery.count({
+                  where: { notificationId: interrupted.id, status: "SENT" },
+                }) === 2);
+              const repeat = await (await recovery.POST(request(secret))).json();
+              check("chamada posterior do worker não repete entregas concluídas", repeat.dispatch.sent === 0);
+              schedule.pushDispatchRuntime.dispatch = () => dispatch.dispatchPending({
+                ...dispatchOpts, env: {}, send: okSender,
+              });
+              const disabled = await recovery.POST(request(secret));
+              check("worker respeita gate desligado", disabled.status === 200 && (await disabled.json()).dispatch.reason === "disabled");
+              schedule.pushDispatchRuntime.dispatch = () => dispatch.dispatchPending({
+                ...dispatchOpts, env: { PUSH_DISPATCH_ENABLED: "true" }, send: okSender,
+              });
+              check("worker sinaliza configuração inválida", (await recovery.POST(request(secret))).status === 503);
+            } finally {
+              if (priorSecret === undefined) delete process.env.CRON_SECRET;
+              else process.env.CRON_SECRET = priorSecret;
+              schedule.pushDispatchRuntime.dispatch = defaultDispatch;
+            }
+
             const expUser = await makeUser("e");
             await makeMember(expUser.id);
             const expSub = await makeSub(expUser.id);
@@ -445,6 +502,50 @@ async function main() {
                 check("withLockedSession que falha não agenda dispatch", rejected && scheduled.length === 0),
               );
 
+            const now = new Date();
+            const actor = await makeUser("status_admin");
+            const actorMember = await tx.groupMember.create({
+              data: { groupId: group.id, userId: actor.id, role: "ADMIN", modality: "MONTHLY", baseRating: 3 },
+            });
+            const exiting = await makeMember((await makeUser("status_exiting")).id);
+            const promoted = await makeUser("status_promoted");
+            const waiting = await makeMember(promoted.id);
+            const promotedDevice = await makeSub(promoted.id);
+            const season = await tx.season.create({
+              data: { groupId: group.id, name: "Dispatch", startsOn: now, endsOn: new Date(now.getTime() + 86400000) },
+            });
+            const openSession = await tx.gameSession.create({ data: {
+              groupId: group.id, seasonId: season.id, origin: "AUTOMATIC", status: "OPEN",
+              scheduledFor: now, startsAt: new Date(now.getTime() + 7200000), endsAt: new Date(now.getTime() + 10800000),
+              registrationOpensAt: new Date(now.getTime() - 7200000), priorityDeadlineAt: new Date(now.getTime() - 3600000),
+              priorityClosedAt: new Date(now.getTime() - 3600000), maxExtraMinutes: 30,
+              maxPlayers: 1, teamSize: 1, matchDurationSec: 420, drawOptionsCount: 2, drawMinOptionDifference: 3, dailyFeeCents: 1500,
+            } });
+            await tx.sessionRegistration.createMany({ data: [
+              { memberId: exiting.id, status: "PARTICIPANT" },
+              { memberId: waiting.id, status: "WAITLISTED" },
+            ].map(({ memberId, status }) => ({
+              gameSessionId: openSession.id, memberId, status: status as "PARTICIPANT" | "WAITLISTED",
+              source: "SELF", respondedAt: now, queuedAt: now, queueSortAt: now, modalitySnapshot: "MONTHLY", priorityTier: "GENERAL",
+            })) });
+            const statusResult = await members.setMemberStatus({
+              sessionId: "dispatch-check", group: { id: group.id, name: "Dispatch", timezone: "America/Recife" },
+              user: { id: actor.id, username: "dispatch_admin", name: "Dispatch Admin", mustChangePassword: false },
+              member: { id: actorMember.id, role: "ADMIN", status: "ACTIVE", modality: "MONTHLY" },
+            }, exiting.id, "INACTIVE");
+            const notice = await tx.notification.findFirstOrThrow({
+              where: { type: "WAITLIST_PROMOTED", recipientUserId: promoted.id },
+            });
+            check("desativação promove o jogador em espera e agenda um dispatch",
+              statusResult.releasedSessions === 1 && scheduled.length === 1);
+            sent.length = 0;
+            schedule.pushDispatchRuntime.dispatch = () => dispatch.dispatchPending({
+              ...dispatchOpts, now: new Date(), onlyNotificationId: notice.id, send: okSender,
+            });
+            await scheduled[0]?.();
+            check("callback pós-transação envia a promoção ao aparelho elegível",
+              sent.length === 1 && sent[0]?.endpoint === promotedDevice.endpoint);
+
             throw new Rollback();
           }),
         { maxWait: 10_000, timeout: 60_000 },
@@ -454,9 +555,11 @@ async function main() {
     }
 
     schedule.pushDispatchRuntime.after = defaultAfter;
+    schedule.pushDispatchRuntime.dispatch = defaultDispatch;
     await runCommittedTests(connectionString, dispatch, schedule);
   } finally {
     schedule.pushDispatchRuntime.after = defaultAfter;
+    schedule.pushDispatchRuntime.dispatch = defaultDispatch;
     await prisma.$disconnect();
   }
 }

@@ -57,7 +57,7 @@ Checks locais: `npm run check:deploy-production-preflight`.
 | --- | --- | --- |
 | `DATABASE_URL` | Neon **pooled** (`…-pooler…`, `sslmode=require`) | Production (e Preview se quiser banco separado) |
 | `DIRECT_URL` | Neon **direct** (sem `-pooler`) | **Não** na Vercel do app. Só no shell/CI de release humano que aplica migrate / bootstrap |
-| `CRON_SECRET` | Segredo longo aleatório | Production. Protege `/api/cron/tick`; sem ele a rota responde 401. Necessário só se algum agendador chamar a rota (hoje não há cron, veja o passo 6) |
+| `CRON_SECRET` | Segredo longo aleatório | Production. Protege `/api/cron/tick` e `/api/cron/push`; sem ele as rotas respondem 401. Necessário ao configurar um agendador (passo 6). |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | Chave pública VAPID (`npx web-push generate-vapid-keys`) | Production; sem ela o push fica desligado |
 | `VAPID_PRIVATE_KEY` | Chave privada VAPID do mesmo par (Sensitive) | Production |
 | `VAPID_SUBJECT` | `mailto:voce@dominio` | Production |
@@ -164,9 +164,11 @@ A rota continua protegida: sem `CRON_SECRET` definido, ou com segredo errado, re
 
 #### Preparar o agendamento de Web Push
 
-Configure um agendador externo inicialmente pausado. Use `GET https://smvapp-orcin.vercel.app/api/cron/tick` a cada minuto, com o cabeçalho `Authorization: Bearer <CRON_SECRET>` obtido do armazenamento de segredos do agendador. Configure timeout de 35 segundos e evite execuções sobrepostas. Um ambiente com cron nativo de um minuto pode usar a mesma rota e a expressão `* * * * *`. Nenhum cron de produção é instalado por este repositório.
+As telas e ações agendam um lote após o commit. Para recuperar trabalho mesmo sem tráfego no app, prepare um agendador externo inicialmente pausado, com uma execução por minuto de `POST https://smvapp-orcin.vercel.app/api/cron/push`. Envie `Authorization: Bearer <CRON_SECRET>` a partir do armazenamento de segredos do agendador. Use timeout de 35 segundos, sem sobreposição nem reenvio imediato da chamada HTTP. Nenhum cron é instalado por este repositório.
 
-O tick executa a agenda e aguarda um lote do dispatcher. Um erro interno de dispatch retorna HTTP 503. Falhas individuais do provedor aparecem no resultado e o próximo tick processa as tentativas vencidas. O processamento pós-resposta das telas e ações também aguarda o dispatcher.
+O endpoint de push aguarda um lote limitado e não executa a agenda de sessões. O outbox e as entregas em PostgreSQL preservam o trabalho entre invocações. Cada chamada recupera entregas pendentes, leases vencidos e tentativas já devidas. A resposta distingue o gate desligado (HTTP 200 e `dispatch.reason=disabled`) de configuração inválida ou erro interno (HTTP 503). Falhas individuais ficam nos contadores e no histórico de entregas.
+
+`GET /api/cron/tick` mantém a agenda existente de sessões e lembretes. Para prazos e aberturas sem tráfego, agende esse tick separadamente, somente quando as operações de sessão estiverem autorizadas. Sem ele, o motor continua avaliando prazos e lembretes nas leituras relevantes.
 
 Para ativar em um release futuro já aprovado:
 
