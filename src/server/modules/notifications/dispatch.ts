@@ -1,7 +1,7 @@
 import "server-only";
 import { buildPushPayload, isAllowedPushEndpoint, isExpiredSubscriptionStatus } from "@/domain/push/subscription";
 import { AUTOMATIC_NOTIFICATIONS, isAutomaticNotificationType } from "@/domain/push/automatic-notifications";
-import { Prisma, type PrismaClient } from "@/generated/prisma/client";
+import { NotificationType, Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { db } from "@/server/db";
 import { isUuid } from "@/server/modules/members/validation";
 import { suppressStalePriorityReminder } from "@/server/modules/sessions/priority-reminder";
@@ -19,6 +19,11 @@ export const DISPATCH_SCAN_LIMIT = 40;
 const LAST_ERROR_MAX = 500;
 const CANCELLABLE_SESSION_NOTICES = ["LIST_OPENED", "WAITLIST_PROMOTED", "PRIORITY_REMINDER"] as const;
 const SESSION_NOTICES = [...CANCELLABLE_SESSION_NOTICES, "SESSION_CANCELLED", "MURAL_OPENED"];
+// On rollback, leave extraordinary notices in history without dispatching them.
+// Query using only existing enum values so this build also works before migration.
+const compatibleNoticeTypes = Object.values(NotificationType).filter(
+  (type) => type !== NotificationType.EXTRAORDINARY_SESSION_CREATED,
+);
 export const SMOKE_DEDUPE_PREFIX = "SMOKE_DISPATCH:";
 const MAX_NOTIFICATION_AGE_MS = 24 * 60 * 60 * 1000;
 const BACKOFF_BASE_MS = 30_000;
@@ -261,6 +266,7 @@ async function dispatchPendingUnsafe(options: DispatchOptions): Promise<Dispatch
         ...(obsoleteNotices.length ? [{ OR: [{ data: { equals: Prisma.DbNull } }, { NOT: obsoleteNotices }] }] : []),
       ],
       createdAt: { gte: oldest },
+      type: { in: compatibleNoticeTypes },
       suppressedAt: null,
       ...(allowSmoke ? {} : { dedupeKey: { not: { startsWith: SMOKE_DEDUPE_PREFIX } } }),
       recipient: { disabledAt: null, memberships: { some: { status: "ACTIVE" } } },

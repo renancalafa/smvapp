@@ -309,6 +309,7 @@ enum NotificationType {
   SESSION_CANCELLED
   PRIORITY_REMINDER
   MURAL_OPENED
+  EXTRAORDINARY_SESSION_CREATED
 }
 
 enum MuralReactionKind {
