@@ -167,8 +167,8 @@ export function SuggestRatingForm({ targets }: { targets: Target[] }) {
                   Sugerir alteração
                 </h2>
                 <p className={`mt-1 ${darkMuted}`}>
-                  Um atributo por proposta. Um administrador precisa aprovar antes da votação
-                  começar.
+                  Um atributo por proposta. A votação começa ao enviar. A nota só muda após
+                  a decisão final de um administrador.
                 </p>
               </div>
               <button type="button" className={darkBtnGhost} onClick={() => setOpen(false)}>

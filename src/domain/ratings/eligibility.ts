@@ -31,7 +31,7 @@ export function canVoteOnProposal(input: {
   voter: RatingElectorateMember;
   targetMemberId: string;
   proposalStatus: string;
-  /** When set, the proposer cannot cast a mutable vote (fixed FOR after approval). */
+  /** When set, the proposer cannot change the fixed FOR vote. */
   proposedByMemberId?: string;
 }): { ok: true } | { ok: false; reason: string } {
   if (input.proposalStatus !== "OPEN_FOR_VOTING") {

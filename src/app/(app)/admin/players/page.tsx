@@ -17,24 +17,11 @@ import { shellBackLink, shellMuted } from "@/lib/ui/shell-text";
 import { requireAdmin } from "@/server/auth/dal";
 import { listGroupMembers } from "@/server/modules/members/queries";
 import { MODALITY_LABEL } from "../../labels";
+import { comparePlayerRows } from "./player-order";
 
 export const metadata: Metadata = { title: "Jogadores" };
 
 type MemberRow = Awaited<ReturnType<typeof listGroupMembers>>[number];
-
-function displayName(member: MemberRow): string {
-  return member.nickname ? `${member.user.name} (${member.nickname})` : member.user.name;
-}
-
-function compareDisplayName(a: MemberRow, b: MemberRow): number {
-  const byName = a.user.name.localeCompare(b.user.name, "pt-BR", { sensitivity: "base" });
-  if (byName !== 0) return byName;
-  const nickA = a.nickname ?? "";
-  const nickB = b.nickname ?? "";
-  const byNick = nickA.localeCompare(nickB, "pt-BR", { sensitivity: "base" });
-  if (byNick !== 0) return byNick;
-  return displayName(a).localeCompare(displayName(b), "pt-BR", { sensitivity: "base" });
-}
 
 function PlayerRow({ member }: { member: MemberRow }) {
   return (
@@ -109,12 +96,10 @@ export default async function PlayersPage() {
   const activeCount = members.filter((member) => member.status === "ACTIVE").length;
   const monthly = members
     .filter((member) => member.modality === "MONTHLY")
-    .slice()
-    .sort(compareDisplayName);
+    .sort(comparePlayerRows);
   const daily = members
     .filter((member) => member.modality === "DAILY")
-    .slice()
-    .sort(compareDisplayName);
+    .sort(comparePlayerRows);
 
   return (
     <section className="flex flex-col gap-5">

@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import {
   darkAlertWarn,
-  darkMuted,
   darkTitle,
 } from "@/lib/ui/dark-surfaces";
 import { shellSubtext } from "@/lib/ui/shell-text";
@@ -65,9 +64,7 @@ export default async function NiveisPage() {
     );
   }
 
-  const openCount = countProposals(board.openVoting);
-  const pendingCount = countProposals(board.pendingReview);
-  const awaitingCount = countProposals(board.awaitingFinal);
+  const votingCount = countProposals(board.voting);
   const historyCount = countProposals(board.history);
 
   return (
@@ -87,42 +84,14 @@ export default async function NiveisPage() {
         ) : null}
       </header>
 
-      <NiveisSummary
-        openVoting={openCount}
-        pendingReview={pendingCount}
-        awaitingFinal={awaitingCount}
-        history={historyCount}
-      />
-
-      <p className={darkMuted}>
-        {openCount + pendingCount + awaitingCount} em andamento
-        {historyCount > 0 ? ` · ${historyCount} no histórico` : ""}
-      </p>
+      <NiveisSummary voting={votingCount} history={historyCount} />
 
       <PlayerProposalSection
         title="Em votação"
-        empty="Nenhuma proposta aberta para voto."
-        cards={board.openVoting}
+        empty="Nenhuma proposta em andamento."
+        cards={board.voting}
         isAdmin={board.isAdmin}
         canVote={board.canParticipate}
-        viewerMemberId={board.viewerMemberId}
-      />
-
-      <PlayerProposalSection
-        title="Aguardando Admin"
-        empty="Nenhuma sugestão pendente de revisão."
-        cards={board.pendingReview}
-        isAdmin={board.isAdmin}
-        canVote={false}
-        viewerMemberId={board.viewerMemberId}
-      />
-
-      <PlayerProposalSection
-        title="Aguardando decisão final"
-        empty="Nenhuma votação encerrada aguardando confirmação."
-        cards={board.awaitingFinal}
-        isAdmin={board.isAdmin}
-        canVote={false}
         viewerMemberId={board.viewerMemberId}
       />
 

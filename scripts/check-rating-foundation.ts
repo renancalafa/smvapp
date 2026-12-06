@@ -204,6 +204,10 @@ async function scenario(
   if (!group) throw new SetupError("Nenhum Group.");
 
   // Force known flag state inside this rolled-back TX (local may already have voting ON).
+  const { advancedDrawBalancingEnabled } = await tx.groupSettings.findUniqueOrThrow({
+    where: { groupId: group.id },
+    select: { advancedDrawBalancingEnabled: true },
+  });
   await tx.groupSettings.update({
     where: { groupId: group.id },
     data: { ratingVotingEnabled: false },
@@ -213,7 +217,10 @@ async function scenario(
     select: { ratingVotingEnabled: true, advancedDrawBalancingEnabled: true },
   });
   check("flag ratingVotingEnabled OFF", settings.ratingVotingEnabled === false);
-  check("flag advancedDrawBalancingEnabled OFF", settings.advancedDrawBalancingEnabled === false);
+  check(
+    "flag advancedDrawBalancingEnabled preservada",
+    settings.advancedDrawBalancingEnabled === advancedDrawBalancingEnabled,
+  );
 
   const admin = await tx.groupMember.findFirst({
     where: { groupId: group.id, role: "ADMIN", status: "ACTIVE", modality: "MONTHLY" },
@@ -237,10 +244,6 @@ async function scenario(
       modality: true,
       status: true,
       baseRating: true,
-      attackRating: true,
-      defenseRating: true,
-      physicalRating: true,
-      preferredRole: true,
       user: { select: { id: true, username: true, name: true } },
     },
   });
@@ -252,10 +255,16 @@ async function scenario(
   const proposer = monthlyPlayers[1]!;
   const third = monthlyPlayers[2] ?? admin;
 
-  check("attackRating inicia null", target.attackRating === null);
-  check("defenseRating inicia null", target.defenseRating === null);
-  check("physicalRating inicia null", target.physicalRating === null);
-  check("preferredRole inicia null", target.preferredRole === null);
+  // Exercise the first-rating path even when the local roster is already rated.
+  const initialRatings = await tx.groupMember.update({
+    where: { id: target.id },
+    data: { attackRating: null, defenseRating: null, physicalRating: null, preferredRole: null },
+    select: { attackRating: true, defenseRating: true, physicalRating: true, preferredRole: true },
+  });
+  check("attackRating inicia null", initialRatings.attackRating === null);
+  check("defenseRating inicia null", initialRatings.defenseRating === null);
+  check("physicalRating inicia null", initialRatings.physicalRating === null);
+  check("preferredRole inicia null", initialRatings.preferredRole === null);
   check("baseRating preservado", isValidRatingValue(target.baseRating));
 
   const adminViewer = viewerOf(group, admin);
@@ -321,7 +330,7 @@ async function scenario(
     toValue: 3,
     reason: "marcação melhorou",
   });
-  check("cria proposta PENDING", Boolean(created.proposalId));
+  check("cria proposta para votação imediata", Boolean(created.proposalId));
 
   const row = await tx.ratingChangeProposal.findUniqueOrThrow({
     where: { id: created.proposalId },
@@ -330,7 +339,8 @@ async function scenario(
     "proposta fromValue null (unrated)",
     row.fromValue === null &&
       row.toValue === 3 &&
-      row.status === "PENDING_ADMIN_REVIEW" &&
+      row.status === "OPEN_FOR_VOTING" &&
+      row.initialReviewedAt === null &&
       row.blocksDuplicate === true,
   );
 
@@ -359,36 +369,44 @@ async function scenario(
   });
   check("atributo diferente coexistente", Boolean(defenseProp.proposalId));
 
-  // Vote before approve
+  // An eligible member can vote as soon as the proposal is submitted.
+  const immediateVote = await proposalsMod.castRatingProposalVote(thirdViewer, {
+    proposalId: created.proposalId,
+    choice: "FOR",
+  });
+  check("voto permitido sem revisão inicial", immediateVote.changed);
+  await proposalsMod.withdrawRatingProposalVote(thirdViewer, { proposalId: created.proposalId });
+
   try {
-    await proposalsMod.castRatingProposalVote(thirdViewer, {
+    await proposalsMod.finalizeRatingProposal(adminViewer, {
       proposalId: created.proposalId,
-      choice: "FOR",
+      decision: "APPLY",
+      reason: "não pode aplicar com votação aberta",
     });
-    check("voto bloqueado antes da aprovação", false);
+    check("não pode aplicar antes do encerramento", false);
   } catch (error) {
     check(
-      "voto bloqueado antes da aprovação",
-      error instanceof UserFacingError && error.message.toLowerCase().includes("aberta"),
+      "não pode aplicar antes do encerramento",
+      error instanceof UserFacingError && error.message.toLowerCase().includes("encerrada"),
     );
   }
 
-  // Reject initial requires reason
+  await proposalsMod.closeRatingProposalVoting(adminViewer, defenseProp);
   try {
-    await proposalsMod.reviewRatingProposalInitial(adminViewer, {
+    await proposalsMod.finalizeRatingProposal(adminViewer, {
       proposalId: defenseProp.proposalId,
       decision: "REJECT",
       reason: "",
     });
-    check("rejeição inicial exige motivo", false);
+    check("rejeição final exige motivo", false);
   } catch (error) {
     check(
-      "rejeição inicial exige motivo",
+      "rejeição final exige motivo",
       error instanceof UserFacingError && error.message.toLowerCase().includes("motivo"),
     );
   }
 
-  await proposalsMod.reviewRatingProposalInitial(adminViewer, {
+  await proposalsMod.finalizeRatingProposal(adminViewer, {
     proposalId: defenseProp.proposalId,
     decision: "REJECT",
     reason: "sem evidência suficiente",
@@ -397,30 +415,15 @@ async function scenario(
     where: { id: defenseProp.proposalId },
   });
   check(
-    "rejeição inicial preserva histórico",
-    rejected.status === "REJECTED_INITIAL" && rejected.blocksDuplicate === false,
+    "rejeição final preserva histórico",
+    rejected.status === "REJECTED_FINAL" && rejected.blocksDuplicate === false,
   );
-
-  // Pending approval → no automatic vote yet
-  const pendingVotes = await tx.ratingChangeVote.count({
-    where: { proposalId: created.proposalId },
-  });
-  check("pending sem voto automático", pendingVotes === 0);
-
-  await proposalsMod.reviewRatingProposalInitial(adminViewer, {
-    proposalId: created.proposalId,
-    decision: "APPROVE",
-  });
-  const open = await tx.ratingChangeProposal.findUniqueOrThrow({
-    where: { id: created.proposalId },
-  });
-  check("aprovação abre votação", open.status === "OPEN_FOR_VOTING");
 
   const autoVotes = await tx.ratingChangeVote.findMany({
     where: { proposalId: created.proposalId },
   });
   check(
-    "aprovação cria exatamente 1 voto FOR do proponente",
+    "envio cria exatamente 1 voto FOR do proponente",
     autoVotes.length === 1 &&
       autoVotes[0]!.voterMemberId === proposer.id &&
       autoVotes[0]!.choice === "FOR",
@@ -517,14 +520,12 @@ async function scenario(
     toValue: 2,
     reason: "primeiro rating de ataque",
   });
-  await proposalsMod.reviewRatingProposalInitial(adminViewer, {
-    proposalId: applyProp.proposalId,
-    decision: "APPROVE",
-  });
-  // Proposer FOR already created on approve; no mutable cast needed.
+  // Proposer FOR already created on submission.
   await proposalsMod.closeRatingProposalVoting(adminViewer, {
     proposalId: applyProp.proposalId,
   });
+  check("encerramento não muda a nota",
+    (await tx.groupMember.findUniqueOrThrow({ where: { id: target.id } })).attackRating === null);
   await proposalsMod.finalizeRatingProposal(adminViewer, {
     proposalId: applyProp.proposalId,
     decision: "APPLY",
@@ -545,6 +546,10 @@ async function scenario(
     "histórico PROPOSAL_APPLIED",
     Boolean(hist && hist.previousValue === null && hist.newValue === 2),
   );
+  const applyAudit = await tx.auditLog.findFirst({
+    where: { groupId: group.id, entityId: applyProp.proposalId, action: "RATING_PROPOSAL_APPLIED" },
+  });
+  check("decisão final APPLY registrada na auditoria", applyAudit !== null);
 
   // Direct admin edit supersedes active proposal
   const staleProp = await proposalsMod.createRatingProposal(proposerViewer, {

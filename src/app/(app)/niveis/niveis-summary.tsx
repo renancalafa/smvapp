@@ -21,21 +21,15 @@ function SummaryCard({
 }
 
 export function NiveisSummary({
-  openVoting,
-  pendingReview,
-  awaitingFinal,
+  voting,
   history,
 }: {
-  openVoting: number;
-  pendingReview: number;
-  awaitingFinal: number;
+  voting: number;
   history: number;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-      <SummaryCard label="Em votação" value={openVoting} accent="text-smv-gold-bright" />
-      <SummaryCard label="Aguardando Admin" value={pendingReview} accent="text-amber-100" />
-      <SummaryCard label="Decisão final" value={awaitingFinal} accent="text-sky-100" />
+    <div className="grid grid-cols-2 gap-2">
+      <SummaryCard label="Em votação" value={voting} accent="text-smv-gold-bright" />
       <SummaryCard label="Histórico" value={history} accent="text-white/55" hint="finalizadas" />
     </div>
   );

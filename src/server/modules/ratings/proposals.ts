@@ -1,6 +1,5 @@
 /**
- * Fundação de propostas de nota (Fase 1).
- * Sem actions/UI públicas — usado por testes e Fase 2+.
+ * Fluxo de propostas e votação de notas.
  * Flag ratingVotingEnabled deve estar ON para mutações de fluxo comunitário
  * (exceto helpers de stale usados pelo writer Admin).
  */
@@ -49,7 +48,7 @@ async function assertVotingFeatureEnabled(tx: Tx, groupId: string): Promise<void
 }
 
 async function lockGroup(tx: Tx, groupId: string): Promise<void> {
-  await tx.$queryRaw`SELECT "id" FROM "Group" WHERE "id" = ${groupId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT "id" FROM "Group" WHERE "id" = ${groupId}::uuid FOR NO KEY UPDATE`;
 }
 
 export async function createRatingProposal(
@@ -118,11 +117,19 @@ export async function createRatingProposal(
           fromValue,
           toValue: input.toValue,
           reason,
-          status: "PENDING_ADMIN_REVIEW",
+          status: "OPEN_FOR_VOTING",
           blocksDuplicate: true,
           proposedByMemberId: viewer.member.id,
         },
         select: { id: true },
+      });
+
+      await tx.ratingChangeVote.create({
+        data: {
+          proposalId: created.id,
+          voterMemberId: viewer.member.id,
+          choice: "FOR",
+        },
       });
 
       await writeAuditLog(tx, {
@@ -133,7 +140,8 @@ export async function createRatingProposal(
         entityId: created.id,
         reason,
         after: {
-          status: "PENDING_ADMIN_REVIEW",
+          status: "OPEN_FOR_VOTING",
+          proposerFixedVote: "FOR",
           attribute: input.attribute,
           fromValue,
           toValue: input.toValue,
@@ -157,6 +165,7 @@ export async function createRatingProposal(
   });
 }
 
+/** Compatibility for proposals submitted before voting opened on submission. */
 export async function reviewRatingProposalInitial(
   viewer: Viewer,
   input: {
@@ -413,7 +422,7 @@ export async function closeRatingProposalVoting(
       select: { choice: true, voterMemberId: true },
     });
     // Conta mensalistas ativos elegíveis no fechamento.
-    // Voto fixo do proponente sempre conta (foi criado quando elegível na aprovação).
+    // Voto fixo do proponente sempre conta (foi criado quando a votação abriu).
     const voters = await tx.groupMember.findMany({
       where: {
         id: { in: votes.map((v) => v.voterMemberId) },
@@ -480,6 +489,13 @@ export async function finalizeRatingProposal(
   return db.$transaction(async (tx) => {
     await assertVotingFeatureEnabled(tx, viewer.group.id);
     await lockGroup(tx, viewer.group.id);
+
+    // Serialize with direct Admin edits, which lock the member before superseding proposals.
+    await tx.$queryRaw`
+      SELECT member."id" FROM "GroupMember" member
+      JOIN "RatingChangeProposal" proposal ON proposal."targetMemberId" = member."id"
+      WHERE proposal."id" = ${input.proposalId}::uuid AND proposal."groupId" = ${viewer.group.id}::uuid
+      FOR UPDATE OF member`;
 
     const proposal = await tx.ratingChangeProposal.findFirst({
       where: { id: input.proposalId, groupId: viewer.group.id },

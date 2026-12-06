@@ -323,13 +323,13 @@ export function ProposalRow({
 
       {isAdmin && proposal.status === "PENDING_ADMIN_REVIEW" ? (
         <div className="flex flex-col gap-3 border-t border-white/10 pt-3">
-          <p className={darkSectionLabel}>Moderação</p>
+          <p className={darkSectionLabel}>Proposta anterior</p>
           <ConfirmSubmitForm
             action={reviewRatingProposalAction}
-            confirmTitle="Aprovar para votação?"
+            confirmTitle="Abrir votação desta proposta anterior?"
             confirmDescription="A comunidade poderá votar a favor ou contra esta sugestão. O proponente recebe um voto a favor fixo."
             confirmLabel="Abrir votação"
-            submitLabel="Aprovar para votação"
+            submitLabel="Abrir votação"
           >
             <input type="hidden" name="proposalId" value={proposal.id} />
             <input type="hidden" name="decision" value="APPROVE" />

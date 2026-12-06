@@ -7,10 +7,13 @@ import { ratingAttributeLabel, type RatingAttribute } from "@/domain/ratings/att
 import { canSuggestOrVoteRatings } from "@/domain/ratings/eligibility";
 import {
   advisoryMajority,
+  ACTIVE_PROPOSAL_STATUSES,
   groupProposalsByTargetMember,
+  TERMINAL_PROPOSAL_STATUSES,
   type RatingProposalStatus,
   type RatingVoteChoice,
 } from "@/domain/ratings/proposalState";
+import type { Prisma } from "@/generated/prisma/client";
 import type { Viewer } from "@/server/auth/dal";
 import { db } from "@/server/db";
 
@@ -48,7 +51,7 @@ export type ProposalBoardItem = {
   liveAgainstCount: number;
   advisory: "PASS" | "REJECT" | "TIE";
   myChoice: RatingVoteChoice | null;
-  /** Viewer is the proposer (fixed FOR after approval). */
+  /** Viewer is the proposer and has a fixed FOR vote once voting opens. */
   isViewerProposer: boolean;
   votesFor: ProposalVoteRow[];
   votesAgainst: ProposalVoteRow[];
@@ -75,9 +78,7 @@ export type RatingsBoard = {
     defenseRating: number | null;
     physicalRating: number | null;
   }>;
-  openVoting: PlayerProposalCard[];
-  pendingReview: PlayerProposalCard[];
-  awaitingFinal: PlayerProposalCard[];
+  voting: PlayerProposalCard[];
   history: PlayerProposalCard[];
 };
 
@@ -208,14 +209,32 @@ export async function getRatingsBoard(viewer: Viewer): Promise<RatingsBoard> {
       isAdmin,
       viewerMemberId: viewer.member.id,
       suggestTargets: [],
-      openVoting: [],
-      pendingReview: [],
-      awaitingFinal: [],
+      voting: [],
       history: [],
     };
   }
 
-  const [members, proposals] = await Promise.all([
+  const proposalDetails = {
+    targetMember: {
+      select: { nickname: true, user: { select: { name: true, username: true } } },
+    },
+    proposedBy: {
+      select: { nickname: true, user: { select: { name: true, username: true } } },
+    },
+    votes: {
+      include: {
+        voter: {
+          select: {
+            nickname: true,
+            role: true,
+            user: { select: { name: true, username: true } },
+          },
+        },
+      },
+    },
+  } satisfies Prisma.RatingChangeProposalInclude;
+
+  const [members, [activeProposals, historicalProposals]] = await Promise.all([
     db.groupMember.findMany({
       where: { groupId: viewer.group.id, status: "ACTIVE" },
       orderBy: { user: { name: "asc" } },
@@ -229,33 +248,23 @@ export async function getRatingsBoard(viewer: Viewer): Promise<RatingsBoard> {
         user: { select: { name: true, username: true } },
       },
     }),
-    db.ratingChangeProposal.findMany({
-      where: { groupId: viewer.group.id },
-      orderBy: { proposedAt: "desc" },
-      take: 200,
-      include: {
-        targetMember: {
-          select: { nickname: true, user: { select: { name: true, username: true } } },
-        },
-        proposedBy: {
-          select: { nickname: true, user: { select: { name: true, username: true } } },
-        },
-        votes: {
-          include: {
-            voter: {
-              select: {
-                nickname: true,
-                role: true,
-                user: { select: { name: true, username: true } },
-              },
-            },
-          },
-        },
-      },
-    }),
+    db.$transaction(async (tx) => {
+      const active = await tx.ratingChangeProposal.findMany({
+        where: { groupId: viewer.group.id, status: { in: [...ACTIVE_PROPOSAL_STATUSES] } },
+        orderBy: { proposedAt: "desc" },
+        include: proposalDetails,
+      });
+      const history = await tx.ratingChangeProposal.findMany({
+        where: { groupId: viewer.group.id, status: { in: [...TERMINAL_PROPOSAL_STATUSES] } },
+        orderBy: { proposedAt: "desc" },
+        take: 200,
+        include: proposalDetails,
+      });
+      return [active, history] as const;
+    }, { isolationLevel: "RepeatableRead" }),
   ]);
 
-  const items = proposals.map((row) =>
+  const toItems = (proposals: typeof activeProposals) => proposals.map((row) =>
     toBoardItem(
       {
         ...row,
@@ -290,14 +299,8 @@ export async function getRatingsBoard(viewer: Viewer): Promise<RatingsBoard> {
         defenseRating: m.defenseRating,
         physicalRating: m.physicalRating,
       })),
-    openVoting: toCards(items.filter((p) => p.status === "OPEN_FOR_VOTING")),
-    pendingReview: toCards(items.filter((p) => p.status === "PENDING_ADMIN_REVIEW")),
-    awaitingFinal: toCards(items.filter((p) => p.status === "VOTING_CLOSED")),
-    history: toCards(
-      items.filter((p) =>
-        ["APPLIED", "REJECTED_INITIAL", "REJECTED_FINAL", "SUPERSEDED_STALE"].includes(p.status),
-      ),
-    ),
+    voting: toCards(toItems(activeProposals)),
+    history: toCards(toItems(historicalProposals)),
   };
 }
 

@@ -70,7 +70,7 @@ export async function createRatingProposalAction(
       reason,
     });
     refresh();
-    return { status: "done", message: "Sugestão enviada. Aguarde a revisão do administrador." };
+    return { status: "done", message: "Sugestão enviada. A votação já está aberta." };
   } catch (error) {
     return { status: "error", error: errorMessage("createRatingProposalAction", error) };
   }

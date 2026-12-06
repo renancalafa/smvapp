@@ -54,10 +54,10 @@ export function currentAttributeValue(
 }
 
 export const STATUS_LABEL: Record<string, string> = {
-  PENDING_ADMIN_REVIEW: "Aguardando Admin",
+  PENDING_ADMIN_REVIEW: "Proposta anterior",
   REJECTED_INITIAL: "Rejeitada (inicial)",
   OPEN_FOR_VOTING: "Em votação",
-  VOTING_CLOSED: "Votação encerrada",
+  VOTING_CLOSED: "Encerrada · decisão pendente",
   APPLIED: "Aplicada",
   REJECTED_FINAL: "Rejeitada (final)",
   SUPERSEDED_STALE: "Obsoleta",

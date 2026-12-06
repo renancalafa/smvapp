@@ -2,6 +2,7 @@
 //
 //   npm run check:rating-ui
 import "dotenv/config";
+import { readFileSync } from "node:fs";
 import { requireLocalDatabaseUrl } from "../src/domain/db/database-safety";
 import { isPathAllowedWhenPaymentRestricted } from "../src/domain/finance/accessPolicy";
 import { groupProposalsByTargetMember } from "../src/domain/ratings/proposalState";
@@ -100,6 +101,12 @@ async function main() {
   );
 
   check("mais ativo em /niveis", isMaisNavActive("/niveis") && !isMaisNavActive("/stats"));
+  const nav = readFileSync("src/app/(app)/layout.tsx", "utf8");
+  const more = readFileSync("src/app/(app)/mobile-more-sheet.tsx", "utf8");
+  const page = readFileSync("src/app/(app)/niveis/page.tsx", "utf8");
+  check("desktop e Mais apontam para o mesmo quadro", nav.includes('href: "/niveis"') && more.includes('href="/niveis"'));
+  check("quadro tem só duas seções", [...page.matchAll(/<PlayerProposalSection\s+title="([^"]+)"/g)]
+    .map((match) => match[1]).join("|") === "Em votação|Histórico");
   check(
     "/niveis bloqueado sob payment_restricted",
     !isPathAllowedWhenPaymentRestricted("/niveis"),
@@ -154,7 +161,7 @@ async function main() {
               data: { ratingVotingEnabled: false },
             });
             const off = await queries.getRatingsBoard(viewerOf(group, admin));
-            check("board disabled sem flag", off.enabled === false && off.openVoting.length === 0);
+            check("board disabled sem flag", off.enabled === false && off.voting.length === 0);
 
             await tx.groupSettings.update({
               where: { groupId: group.id },
@@ -172,27 +179,59 @@ async function main() {
 
             const proposer = viewerOf(group, players[1]!);
             const target = players[0]!;
-            await proposals.createRatingProposal(proposer, {
+            // Keep the proposed levels distinct from the target's fixture ratings.
+            await tx.groupMember.update({
+              where: { id: target.id },
+              data: { attackRating: null, defenseRating: null },
+            });
+            const attack = await proposals.createRatingProposal(proposer, {
               targetMemberId: target.id,
               attribute: "ATTACK",
               toValue: 3,
               reason: "ui-check ataque",
             });
-            await proposals.createRatingProposal(proposer, {
+            const defense = await proposals.createRatingProposal(proposer, {
               targetMemberId: target.id,
               attribute: "DEFENSE",
               toValue: 4,
               reason: "ui-check defesa",
             });
 
-            const board = await queries.getRatingsBoard(viewerOf(group, admin));
+            const adminViewer = viewerOf(group, admin);
+            const legacy = await tx.ratingChangeProposal.create({
+              data: {
+                groupId: group.id, targetMemberId: target.id, proposedByMemberId: proposer.member.id,
+                attribute: "DEFENSE", fromValue: 2, toValue: 3, reason: "sugestão antiga",
+                status: "REJECTED_INITIAL", blocksDuplicate: false, initialReviewedAt: new Date(),
+                initialReviewedByUserId: adminViewer.user.id, initialReviewReason: "decisão antiga",
+              },
+            });
+            const board = await queries.getRatingsBoard(adminViewer);
             check("board enabled", board.enabled === true);
             check(
-              "pending: um card com 2 propostas",
-              board.pendingReview.length === 1 &&
-                board.pendingReview[0]!.targetMemberId === target.id &&
-                board.pendingReview[0]!.proposals.length === 2,
+              "Em votação agrupa duas propostas abertas no mesmo card",
+              board.voting.length === 1 &&
+                board.voting[0]!.targetMemberId === target.id &&
+                board.voting[0]!.proposals.length === 2 &&
+                board.voting[0]!.proposals.every((proposal) => proposal.status === "OPEN_FOR_VOTING"),
             );
+
+            await proposals.closeRatingProposalVoting(adminViewer, attack);
+            const closed = await queries.getRatingsBoard(adminViewer);
+            check("encerrada continua em Em votação e fora do Histórico",
+              closed.voting.flatMap((card) => card.proposals).some((p) => p.id === attack.proposalId && p.status === "VOTING_CLOSED") &&
+                !closed.history.flatMap((card) => card.proposals).some((p) => p.id === attack.proposalId));
+            await proposals.finalizeRatingProposal(adminViewer, { ...attack, decision: "APPLY", reason: "confirmação final" });
+            await proposals.closeRatingProposalVoting(adminViewer, defense);
+            await proposals.finalizeRatingProposal(adminViewer, { ...defense, decision: "REJECT", reason: "rejeição final" });
+            const final = await queries.getRatingsBoard(adminViewer);
+            const history = final.history.flatMap((card) => card.proposals);
+            check("aprovação e rejeição passam diretamente ao Histórico",
+              final.voting.length === 0 &&
+                history.some((p) => p.id === attack.proposalId && p.status === "APPLIED") &&
+                history.some((p) => p.id === defense.proposalId && p.status === "REJECTED_FINAL"));
+            check("rejeição inicial antiga e motivo preservados",
+              history.some((p) => p.id === legacy.id && p.status === legacy.status && p.initialReviewReason === legacy.initialReviewReason));
 
             throw new Rollback();
           }),

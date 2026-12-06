@@ -4,6 +4,7 @@
 import "dotenv/config";
 import { requireLocalDatabaseUrl } from "../src/domain/db/database-safety";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import nodeModule from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -31,12 +32,17 @@ const emptyModule = pathToFileURL(
 });
 
 const txStore = new AsyncLocalStorage<Tx>();
+let concurrentClient: PrismaClient | undefined;
 (globalThis as { prisma?: unknown }).prisma = new Proxy(
   {},
   {
     get(_target, property) {
       const tx = txStore.getStore();
-      if (!tx) throw new Error("db usado fora de uma transação de teste.");
+      if (!tx) {
+        if (!concurrentClient) throw new Error("db usado fora de uma transação de teste.");
+        const value = Reflect.get(concurrentClient, property);
+        return typeof value === "function" ? value.bind(concurrentClient) : value;
+      }
       if (property === "$transaction") {
         return <T>(run: (inner: Tx) => Promise<T>) => run(tx);
       }
@@ -99,6 +105,7 @@ async function main() {
     } catch (error) {
       if (!(error instanceof Rollback)) throw error;
     }
+    await checkConcurrentFinalization(prisma, proposals, UserFacingError);
   } finally {
     await prisma.$disconnect();
   }
@@ -110,9 +117,76 @@ async function main() {
   }
   const failed = results.filter((r) => !r.ok).length;
   console.log(
-    `\n${results.length - failed}/${results.length} verificações passaram. Nada foi gravado (rollback).`,
+    `\n${results.length - failed}/${results.length} verificações passaram. Fixtures revertidas ou removidas.`,
   );
   if (failed > 0) process.exit(1);
+}
+
+async function checkConcurrentFinalization(
+  prisma: PrismaClient,
+  proposals: typeof import("../src/server/modules/ratings/proposals"),
+  UserFacingError: typeof import("../src/server/errors").UserFacingError,
+) {
+  const fixture = await prisma.$transaction(async (tx) => {
+    const group = await tx.group.create({
+      data: { name: "Teste decisões concorrentes", slug: `rating-decision-${randomUUID()}`, timezone: "America/Fortaleza" },
+    });
+    const settings = await tx.groupSettings.findFirstOrThrow({
+      orderBy: { groupId: "asc" },
+    });
+    const users = await tx.user.findMany({ take: 3, select: { id: true } });
+    if (users.length !== 3) throw new SetupError("Precisa de três usuários locais para simular Admins concorrentes.");
+    await tx.groupSettings.create({
+      data: { ...settings, groupId: group.id, ratingVotingEnabled: true,
+        pixKey: null, pixKeyType: null, pixBeneficiaryName: null, updatedByUserId: null },
+    });
+    const members = [];
+    for (const [index, user] of users.entries()) {
+      members.push(await tx.groupMember.create({
+        data: { groupId: group.id, userId: user.id, role: index < 2 ? "ADMIN" : "PLAYER", modality: "MONTHLY", baseRating: 2 },
+        include: { user: { select: { id: true, username: true, name: true } } },
+      }));
+    }
+    return { group, first: members[0]!, second: members[1]!, target: members[2]! };
+  });
+  const { group, first, second, target } = fixture;
+  concurrentClient = prisma;
+  try {
+    const adminA = viewerOf(group, first);
+    const adminB = viewerOf(group, second);
+    const proposal = await proposals.createRatingProposal(adminA, {
+      targetMemberId: target.id, attribute: "OVERALL", toValue: 4, reason: "teste concorrente",
+    });
+    await proposals.closeRatingProposalVoting(adminA, proposal);
+    const decisions = await Promise.allSettled([
+      proposals.finalizeRatingProposal(adminA, { ...proposal, decision: "APPLY", reason: "aprovar" }),
+      proposals.finalizeRatingProposal(adminB, { ...proposal, decision: "REJECT", reason: "rejeitar" }),
+    ]);
+    const [decision] = decisions.filter((result) => result.status === "fulfilled");
+    const [refused] = decisions.filter((result) => result.status === "rejected");
+    const stored = await prisma.ratingChangeProposal.findUniqueOrThrow({ where: { id: proposal.proposalId } });
+    const member = await prisma.groupMember.findUniqueOrThrow({ where: { id: target.id } });
+    const history = await prisma.memberRatingHistory.count({ where: { proposalId: proposal.proposalId } });
+    const audits = await prisma.auditLog.count({
+      where: { groupId: group.id, entityId: proposal.proposalId,
+        action: { in: ["RATING_PROPOSAL_APPLIED", "RATING_PROPOSAL_REJECTED_FINAL"] } },
+    });
+    check("decisões concorrentes: uma decisão final e uma auditoria",
+      decision?.value.status === stored.status && refused?.reason instanceof UserFacingError && audits === 1);
+    check("decisões concorrentes: alteração e histórico correspondem à decisão vencedora",
+      stored.status === "APPLIED" ? member.baseRating === 4 && history === 1
+        : stored.status === "REJECTED_FINAL" && member.baseRating === 2 && history === 0);
+  } finally {
+    concurrentClient = undefined;
+    await prisma.$transaction(async (tx) => {
+      await tx.memberRatingHistory.deleteMany({ where: { groupId: group.id } });
+      await tx.ratingChangeProposal.deleteMany({ where: { groupId: group.id } });
+      await tx.auditLog.deleteMany({ where: { groupId: group.id } });
+      await tx.groupMember.deleteMany({ where: { groupId: group.id } });
+      await tx.groupSettings.delete({ where: { groupId: group.id } });
+      await tx.group.delete({ where: { id: group.id } });
+    });
+  }
 }
 
 async function scenario(
@@ -194,36 +268,29 @@ async function scenario(
     reason: "regressão voto fixo",
   });
 
-  const beforeApprove = await tx.ratingChangeVote.count({
-    where: { proposalId: pending.proposalId },
-  });
-  check("2. pending sem voto automático", beforeApprove === 0);
+  const submitted = await tx.ratingChangeProposal.findUniqueOrThrow({ where: { id: pending.proposalId } });
+  check("2. envio abre votação sem revisão", submitted.status === "OPEN_FOR_VOTING" && submitted.initialReviewedAt === null);
 
-  await proposalsMod.reviewRatingProposalInitial(adminViewer, {
-    proposalId: pending.proposalId,
-    decision: "APPROVE",
-  });
-
-  const afterApprove = await tx.ratingChangeVote.findMany({
+  const afterSubmit = await tx.ratingChangeVote.findMany({
     where: { proposalId: pending.proposalId },
   });
   check(
-    "3. approve → exatamente um FOR do proponente",
-    afterApprove.length === 1 &&
-      afterApprove[0]!.voterMemberId === proposer.id &&
-      afterApprove[0]!.choice === "FOR",
+    "3. envio registra exatamente um FOR do proponente",
+    afterSubmit.length === 1 &&
+      afterSubmit[0]!.voterMemberId === proposer.id &&
+      afterSubmit[0]!.choice === "FOR",
   );
 
-  // Concurrent second approval attempt cannot duplicate (already OPEN)
+  // The legacy review action cannot change a new proposal.
   try {
     await proposalsMod.reviewRatingProposalInitial(adminViewer, {
       proposalId: pending.proposalId,
       decision: "APPROVE",
     });
-    check("4. segunda aprovação concorrente rejeitada", false);
+    check("4. revisão inicial indisponível para proposta nova", false);
   } catch (error) {
     check(
-      "4. segunda aprovação concorrente rejeitada",
+      "4. revisão inicial indisponível para proposta nova",
       error instanceof UserFacingError,
     );
   }
@@ -255,7 +322,7 @@ async function scenario(
   );
 
   const board = await queriesMod.getRatingsBoard(proposerViewer);
-  const openCard = board.openVoting
+  const openCard = board.voting
     .flatMap((c) => c.proposals)
     .find((p) => p.id === pending.proposalId);
   check("7. proponente aparece em A favor", Boolean(openCard?.votesFor.some((v) => v.isFixedProposer)));
@@ -320,10 +387,6 @@ async function scenario(
     toValue: 4,
     reason: "admin como alvo",
   });
-  await proposalsMod.reviewRatingProposalInitial(adminViewer, {
-    proposalId: aboutAdmin.proposalId,
-    decision: "APPROVE",
-  });
   try {
     await proposalsMod.castRatingProposalVote(adminViewer, {
       proposalId: aboutAdmin.proposalId,
@@ -346,11 +409,6 @@ async function scenario(
       attribute: "DEFENSE",
       toValue: 3,
       reason: "admin propõe",
-    });
-    // Need a different admin to approve? Same admin may approve own proposal — allowed.
-    await proposalsMod.reviewRatingProposalInitial(adminViewer, {
-      proposalId: adminProp.proposalId,
-      decision: "APPROVE",
     });
     const adminFixed = await tx.ratingChangeVote.findUnique({
       where: {
@@ -392,6 +450,17 @@ async function scenario(
     proposalId: pending.proposalId,
   });
   check("19. close inclui voto do proponente", closed.forCount >= 1);
+  const cannotChangeClosedVote = await Promise.allSettled([
+    proposalsMod.castRatingProposalVote(adminViewer, { proposalId: pending.proposalId, choice: "AGAINST" }),
+    proposalsMod.withdrawRatingProposalVote(adminViewer, { proposalId: pending.proposalId }),
+  ]);
+  check("encerrada não aceita voto nem retirada", cannotChangeClosedVote.every(
+    (result) => result.status === "rejected" && result.reason instanceof UserFacingError,
+  ));
+  const nonAdminDecision = await proposalsMod.finalizeRatingProposal(proposerViewer, {
+    proposalId: pending.proposalId, decision: "APPLY", reason: "jogador não pode aplicar",
+  }).then(() => false, (error: unknown) => error instanceof UserFacingError);
+  check("jogador não pode finalizar votação encerrada", nonAdminDecision);
 
   const closedRow = await tx.ratingChangeProposal.findUniqueOrThrow({
     where: { id: pending.proposalId },
@@ -409,10 +478,6 @@ async function scenario(
     attribute: "ATTACK",
     toValue: 2,
     reason: "para reconciliar",
-  });
-  await proposalsMod.reviewRatingProposalInitial(adminViewer, {
-    proposalId: reconcileProp.proposalId,
-    decision: "APPROVE",
   });
   await tx.ratingChangeVote.deleteMany({
     where: {
@@ -442,11 +507,12 @@ async function scenario(
   );
 
   // Ineligible proposer at approve time fails safely (no automatic vote).
-  const physProp = await proposalsMod.createRatingProposal(proposerViewer, {
-    targetMemberId: target.id,
-    attribute: "OVERALL",
-    toValue: 3,
-    reason: "proponente inelegível depois",
+  const legacy = await tx.ratingChangeProposal.create({
+    data: {
+      groupId: group.id, targetMemberId: target.id, proposedByMemberId: proposer.id,
+      attribute: "OVERALL", fromValue: 2, toValue: 3, reason: "proposta anterior",
+      status: "PENDING_ADMIN_REVIEW", blocksDuplicate: true,
+    },
   });
   await tx.groupMember.update({
     where: { id: proposer.id },
@@ -454,7 +520,7 @@ async function scenario(
   });
   try {
     await proposalsMod.reviewRatingProposalInitial(adminViewer, {
-      proposalId: physProp.proposalId,
+      proposalId: legacy.id,
       decision: "APPROVE",
     });
     check("25. approve falha se proponente inelegível", false);
@@ -469,12 +535,12 @@ async function scenario(
     data: { modality: "MONTHLY" },
   });
   const stillPending = await tx.ratingChangeProposal.findUniqueOrThrow({
-    where: { id: physProp.proposalId },
+    where: { id: legacy.id },
   });
   check(
     "26. proposta permanece pending sem voto fantasma",
     stillPending.status === "PENDING_ADMIN_REVIEW" &&
-      (await tx.ratingChangeVote.count({ where: { proposalId: physProp.proposalId } })) === 0,
+      (await tx.ratingChangeVote.count({ where: { proposalId: legacy.id } })) === 0,
   );
 
   // Draw voting untouched — smoke that DrawVote table is unrelated
