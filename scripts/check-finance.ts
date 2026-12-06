@@ -2815,29 +2815,51 @@ async function scenario(tx: Tx) {
     parseReceiptStorageDeletePendingReason(pendingReason)?.adminReason === "teste",
   );
 
-  const heitorCharge = await tx.charge.findFirst({
-    where: {
-      groupId: ctx.group.id,
-      memberId: ctx.payer2.id,
-      type: "MONTHLY_FEE",
-      status: "PENDING",
-    },
-  });
-  check("há cobrança mensal PENDING para cancelar", heitorCharge != null);
-  if (heitorCharge) {
+  {
+    const member = await tx.groupMember.create({
+      data: {
+        group: { connect: { id: ctx.group.id } },
+        user: {
+          create: {
+            username: `fin_cancel_${randomUUID()}`,
+            name: "Cancellation Payer",
+            passwordHash: "x",
+          },
+        },
+        role: "PLAYER",
+        modality: "MONTHLY",
+        baseRating: 3,
+      },
+    });
+    const unpaidCharge = await tx.charge.create({
+      data: {
+        groupId: ctx.group.id,
+        memberId: member.id,
+        billingCycleId: init.openingCycleId,
+        type: "MONTHLY_FEE",
+        monthlyFeeOrigin: "OPENING",
+        status: "PENDING",
+        amountCents: 1000,
+      },
+    });
+    check(
+      "fixture de cancelamento PENDING sem pagamento confirmado",
+      unpaidCharge.status === "PENDING" &&
+        (await tx.payment.count({ where: { chargeId: unpaidCharge.id, status: "CONFIRMED" } })) === 0,
+    );
     const cancelled = await cancelMod.cancelMonthlyFeeCharge(adminViewer, {
-      chargeId: heitorCharge.id,
+      chargeId: unpaidCharge.id,
       reason: "Go-live teste: cancelar dívida",
       operationId: randomUUID(),
     });
     check("cancelMonthlyFeeCharge ok", cancelled.alreadyCancelled === false);
     const again = await cancelMod.cancelMonthlyFeeCharge(adminViewer, {
-      chargeId: heitorCharge.id,
+      chargeId: unpaidCharge.id,
       reason: "Go-live teste: cancelar dívida",
       operationId: randomUUID(),
     });
     check("cancelMonthlyFeeCharge idempotente", again.alreadyCancelled === true);
-    const row = await tx.charge.findUniqueOrThrow({ where: { id: heitorCharge.id } });
+    const row = await tx.charge.findUniqueOrThrow({ where: { id: unpaidCharge.id } });
     check("charge CANCELLED preservada", row.status === "CANCELLED" && row.cancelReason != null);
     check(
       "cancelamento sem cash novo",
@@ -2870,9 +2892,8 @@ async function scenario(tx: Tx) {
   // Pagamento confirmado bloqueia cancel; após estornar TODOS os CONFIRMED, cancela.
   const chargeWithConfirmed = await tx.charge.findFirst({
     where: {
-      groupId: ctx.group.id,
-      memberId: ctx.payer1.id,
-      type: "MONTHLY_FEE",
+      id: openingCharge.id,
+      status: "PENDING",
       payments: { some: { status: "CONFIRMED" } },
     },
   });
