@@ -9,6 +9,7 @@ import {
   changeMemberRole,
   createPlayer,
   promoteMemberToMonthly,
+  changeMemberToDaily,
   resetPlayerPassword,
   setMemberStatus,
   updateOwnProfile,
@@ -179,6 +180,22 @@ export async function promoteMemberToMonthlyAction(
     };
   } catch (error) {
     return { status: "error", error: errorMessage("promoteMemberToMonthlyAction", error) };
+  }
+}
+
+export async function changeMemberToDailyAction(
+  _previous: MemberActionState,
+  formData: FormData,
+): Promise<MemberActionState> {
+  const viewer = await requireAdminAction();
+  const memberId = formText(formData, "memberId");
+  if (!isUuid(memberId)) return { status: "error", error: "Requisição inválida." };
+  try {
+    await changeMemberToDaily(viewer, memberId, formText(formData, "reason"));
+    refresh();
+    return { status: "done", message: "Modalidade alterada para diarista. A alteração vale nas próximas inscrições e cobranças." };
+  } catch (error) {
+    return { status: "error", error: errorMessage("changeMemberToDailyAction", error) };
   }
 }
 

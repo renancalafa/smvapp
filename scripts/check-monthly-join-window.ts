@@ -212,6 +212,34 @@ async function integrationScenario(
     })) === 0,
   );
 
+  const closed = await tx.billingCycle.findFirstOrThrow({
+    where: { groupId: group.id, kind: "OPENING", status: "CLOSED" },
+  });
+  const charge = await tx.charge.create({ data: {
+    groupId: group.id, memberId: createdDaily.memberId, billingCycleId: closed.id, type: "MONTHLY_FEE",
+    monthlyFeeOrigin: "OPENING", status: "PAID", amountCents: 1000,
+  } });
+  const paidAt = new Date();
+  const payment = await tx.payment.create({ data: {
+    chargeId: charge.id, memberId: createdDaily.memberId, amountCents: 1000,
+    paidAt, confirmedAt: paidAt, confirmedByUserId: adminViewer.user.id,
+  } });
+  const missingReason = await membersMod.changeMemberToDaily(adminViewer, createdDaily.memberId, "  ")
+    .then(() => false, (error: unknown) => error instanceof Error && error.message.includes("motivo"));
+  check("mudança para diarista exige motivo", missingReason);
+  const toDaily = await membersMod.changeMemberToDaily(adminViewer, createdDaily.memberId, "Alteração acordada");
+  check("ADMIN altera mensalista para diarista", toDaily.previousModality === "MONTHLY" && toDaily.newModality === "DAILY");
+  const audit = await tx.auditLog.findFirst({
+    where: { entityId: createdDaily.memberId, action: "MEMBER_MODALITY_CHANGED", reason: "Alteração acordada" },
+  });
+  check("auditoria da mudança registra ADMIN, motivo e modalidades",
+    audit?.actorUserId === adminViewer.user.id && JSON.stringify(audit?.before) === '{"modality":"MONTHLY"}' &&
+      JSON.stringify(audit.after) === '{"modality":"DAILY"}');
+  check("conversão preserva ciclo fechado, cobrança e pagamento confirmado",
+    JSON.stringify(await tx.billingCycle.findUnique({ where: { id: closed.id } })) === JSON.stringify(closed) &&
+    JSON.stringify(await tx.charge.findUnique({ where: { id: charge.id } })) === JSON.stringify(charge) &&
+    JSON.stringify(await tx.payment.findUnique({ where: { id: payment.id } })) === JSON.stringify(payment));
+
   // Autorização: PLAYER não promove.
   const player = await tx.groupMember.findFirst({
     where: { groupId: group.id, role: "PLAYER", status: "ACTIVE" },
@@ -226,6 +254,9 @@ async function integrationScenario(
   if (!player) {
     check("auth: há PLAYER para negar promoção", false, "nenhum PLAYER");
   } else {
+    const denied = await membersMod.changeMemberToDaily(viewerOf(group, player), monthlyRow.id, "Sem permissão")
+      .then(() => false, (error: unknown) => error instanceof Error && error.message.includes("administradores"));
+    check("PLAYER não altera mensalista para diarista", denied);
     const otherDaily = await membersMod.createPlayer(adminViewer, {
       name: `Join Window Auth ${stamp}`,
       username: `jw_a_${stamp}`,

@@ -1,4 +1,5 @@
 import "server-only";
+import { isAllowedPushEndpoint } from "@/domain/push/subscription";
 import { civilDateToDb } from "@/domain/time/zoned";
 import type { Prisma } from "@/generated/prisma/client";
 import { writeAuditLog } from "@/server/audit";
@@ -71,7 +72,7 @@ export async function createExtraordinarySession(
   const now = new Date();
   const input = validateCreateInput(raw, now);
 
-  return db.$transaction(
+  return commitThenSchedulePush(db.$transaction(
     async (tx) => {
       await tx.$queryRaw`
         SELECT "id" FROM "Group" WHERE "id" = ${viewer.group.id}::uuid FOR UPDATE`;
@@ -164,10 +165,32 @@ export async function createExtraordinarySession(
         },
       });
 
+      const recipients = await tx.groupMember.findMany({
+        where: { groupId: group.id, status: "ACTIVE", user: { disabledAt: null, pushSubscriptions: { some: {} } } },
+        select: { userId: true, user: { select: { pushSubscriptions: { select: { endpoint: true } } } } },
+      });
+      const timeZone = group.timezone;
+      const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeZone }).format(input.startsAt);
+      const time = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone }).format(input.startsAt);
+      await tx.notification.createMany({
+        data: recipients
+          .filter(({ user }) => user.pushSubscriptions.some(({ endpoint }) => isAllowedPushEndpoint(endpoint)))
+          .map(({ userId }) => ({
+            groupId: group.id,
+            recipientUserId: userId,
+            type: "EXTRAORDINARY_SESSION_CREATED",
+            title: "⚽ Nova pelada extraordinária!",
+            body: `Uma pelada extraordinária foi marcada para ${date}, às ${time}. Acesse o SMV para conferir os detalhes.`,
+            data: { url: `/sessions/${session.id}`, gameSessionId: session.id },
+            dedupeKey: `EXTRAORDINARY_SESSION_CREATED:${session.id}:${userId}`,
+          })),
+        skipDuplicates: true,
+      });
+
       return { sessionId: session.id };
     },
     { isolationLevel: "Serializable" },
-  );
+  ));
 }
 
 /**

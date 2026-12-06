@@ -4,6 +4,7 @@ export const AUTOMATIC_NOTIFICATIONS = [
   { type: "WAITLIST_PROMOTED", title: "Vaga liberada", description: "Avisa o jogador que saiu da lista de espera e entrou na pelada." },
   { type: "SESSION_CANCELLED", title: "Sessão cancelada", description: "Avisa os membros ativos quando uma sessão é cancelada." },
   { type: "MURAL_OPENED", title: "Mural aberto", description: "Avisa quem esteve presente quando o Mural das Lamentações abre." },
+  { type: "EXTRAORDINARY_SESSION_CREATED", title: "Nova pelada extraordinária", description: "Notifica os jogadores quando uma nova pelada extraordinária é publicada." },
 ] as const;
 
 export type AutomaticNotificationType = (typeof AUTOMATIC_NOTIFICATIONS)[number]["type"];

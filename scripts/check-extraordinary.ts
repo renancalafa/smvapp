@@ -4,6 +4,7 @@
 import "dotenv/config";
 import { requireLocalDatabaseUrl } from "../src/domain/db/database-safety";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import nodeModule from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -299,7 +300,7 @@ async function scenario(
   const now = new Date();
 
   const capacity = Math.max(group.settings!.teamSize, 6);
-  const created = await mods.extraordinary.createExtraordinarySession(adminViewer, {
+  const createInput = {
     scheduledFor: far,
     startsAt: startA,
     endsAt: endA,
@@ -307,8 +308,69 @@ async function scenario(
     maxPlayers: capacity,
     registrationOpensAt: now,
     priorityDeadlineAt: new Date(now.getTime() + 60 * 60_000),
+  };
+  const { pushDispatchRuntime } = await import("../src/server/modules/notifications/schedule");
+  const { dispatchPending } = await import("../src/server/modules/notifications/dispatch");
+  const { updateNotificationPushSetting } = await import("../src/server/modules/notifications/settings");
+  const makeRecipient = async (modality: "MONTHLY" | "DAILY", status: "ACTIVE" | "INACTIVE", subscribe: boolean, disabled = false) => {
+    const user = await tx.user.create({ data: {
+      username: `extra_${randomUUID()}`, name: "Extraordinary fixture", passwordHash: "unused",
+      disabledAt: disabled ? now : null,
+    } });
+    await tx.groupMember.create({ data: { groupId: group.id, userId: user.id, role: "PLAYER", modality, status, baseRating: 3 } });
+    if (subscribe) await tx.pushSubscription.create({ data: {
+      userId: user.id, endpoint: `https://fcm.googleapis.com/fcm/send/${randomUUID()}`, p256dh: "mock", auth: "mock",
+    } });
+    return user.id;
+  };
+  const eligibleMonthly = await makeRecipient("MONTHLY", "ACTIVE", true);
+  const eligibleDaily = await makeRecipient("DAILY", "ACTIVE", true);
+  const inactive = await makeRecipient("DAILY", "INACTIVE", true);
+  const unsubscribed = await makeRecipient("MONTHLY", "ACTIVE", false);
+  const disabledUser = await makeRecipient("MONTHLY", "ACTIVE", true, true);
+  const after = pushDispatchRuntime.after;
+  const defaultDispatch = pushDispatchRuntime.dispatch;
+  const scheduled: Array<() => void | Promise<void>> = [];
+  pushDispatchRuntime.after = (task) => { scheduled.push(task); };
+  const created = await mods.extraordinary.createExtraordinarySession(adminViewer, createInput).finally(() => {
+    pushDispatchRuntime.after = after;
   });
   check("criação EXTRAORDINARY retorna id", Boolean(created.sessionId));
+  const type = "EXTRAORDINARY_SESSION_CREATED" as const;
+  const notices = await tx.notification.findMany({
+    where: { type, dedupeKey: { startsWith: `${type}:${created.sessionId}:` },
+      recipientUserId: { in: [eligibleMonthly, eligibleDaily, inactive, unsubscribed, disabledUser] } },
+  });
+  check("publicação inclui mensalista e diarista inscritos uma vez e exclui inelegíveis",
+    notices.length === 2 && [eligibleMonthly, eligibleDaily].every((id) => notices.some((notice) => notice.recipientUserId === id)));
+  check("aviso aponta para a sessão e inclui data e hora",
+    notices.length === 2 && notices.every((notice) => notice.title === "⚽ Nova pelada extraordinária!" &&
+      notice.body.includes("20:00") && notice.body.includes("10/03/2099") &&
+      (notice.data as { url?: string })?.url === `/sessions/${created.sessionId}`));
+  let sends = 0;
+  const mockSend = async () => { sends++; return { ok: false as const, statusCode: 503, message: "mock failure" }; };
+  const dispatch = (id: string) => dispatchPending({
+    db: tx, onlyNotificationId: id, env: { PUSH_DISPATCH_ENABLED: "true", DISPATCH_AFTER: new Date(now.getTime() - 60000).toISOString() },
+    send: mockSend,
+  });
+  const monthlyNotice = notices.find((notice) => notice.recipientUserId === eligibleMonthly);
+  const dailyNotice = notices.find((notice) => notice.recipientUserId === eligibleDaily);
+  if (!monthlyNotice || !dailyNotice) throw new SetupError("Avisos de publicação esperados ausentes.");
+  pushDispatchRuntime.dispatch = () => dispatch(monthlyNotice.id);
+  try {
+    await scheduled[0]?.();
+  } finally {
+    pushDispatchRuntime.dispatch = defaultDispatch;
+  }
+  check("publicação agenda envio e falha do provedor preserva a sessão",
+    scheduled.length === 1 && sends === 1 &&
+    (await tx.notificationDelivery.count({ where: { notificationId: monthlyNotice.id, status: "FAILED" } })) === 1);
+  await updateNotificationPushSetting(adminViewer, type, false);
+  await dispatch(dailyNotice.id);
+  check("configuração desativada bloqueia o novo tipo", sends === 1);
+  await updateNotificationPushSetting(adminViewer, type, true);
+  await dispatch(dailyNotice.id);
+  check("reativação não reenvia publicação antiga", sends === 1);
 
   const row = await tx.gameSession.findUniqueOrThrow({
     where: { id: created.sessionId },
@@ -360,6 +422,17 @@ async function scenario(
     "diarista permanece WAITLISTED na fase PRIORITY (vaga livre não promove)",
     dailyResult.status === "WAITLISTED",
   );
+  check("abertura imediata cria apenas o aviso extraordinário por destinatário",
+    await tx.notification.count({ where: { recipientUserId: eligibleDaily,
+      data: { path: ["gameSessionId"], equals: created.sessionId } } }) === 1);
+  const { changeMemberToDaily } = await import("../src/server/modules/members/service");
+  const originalRegistration = await tx.sessionRegistration.findUniqueOrThrow({
+    where: { gameSessionId_memberId: { gameSessionId: created.sessionId, memberId: monthly.id } },
+  });
+  await changeMemberToDaily(adminViewer, monthly.id, "Conversão para testar inscrições futuras");
+  const preservedRegistration = await tx.sessionRegistration.findUniqueOrThrow({ where: { id: originalRegistration.id } });
+  check("mudança de modalidade preserva prioridade, snapshot, posição e presença da inscrição existente",
+    JSON.stringify(preservedRegistration) === JSON.stringify(originalRegistration));
 
   await expectRejected(
     "overlap com sessão existente é rejeitado",
@@ -465,9 +538,16 @@ async function scenario(
     venueName: "Treino no lugar da cancelada",
     maxPlayers: capacity,
     registrationOpensAt: now,
-    priorityDeadlineAt: now,
+    priorityDeadlineAt: new Date(now.getTime() + 60 * 60_000),
   });
   check("overlap com CANCELLED é permitido", Boolean(afterCancelOverlap.sessionId));
+  const convertedResponse = await mods.sessions.respondToSession(monthlyViewer, afterCancelOverlap.sessionId, "CONFIRM");
+  const convertedRegistration = await tx.sessionRegistration.findUniqueOrThrow({
+    where: { gameSessionId_memberId: { gameSessionId: afterCancelOverlap.sessionId, memberId: monthly.id } },
+  });
+  check("nova inscrição usa modalidade DAILY e fila geral",
+    convertedResponse.status === "WAITLISTED" && convertedRegistration.modalitySnapshot === "DAILY" &&
+    convertedRegistration.priorityTier === "GENERAL");
   await mods.extraordinary.cancelExtraordinarySession(
     adminViewer,
     afterCancelOverlap.sessionId,

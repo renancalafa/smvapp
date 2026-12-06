@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { useConfirmSubmit } from "@/components/confirm-dialog";
-import { FormError, SubmitButton } from "@/components/form-fields";
+import { FormError, SubmitButton, TextField } from "@/components/form-fields";
 import { ActionToast } from "@/components/toast/action-toast";
 import type { MemberStatus, PlayerModality } from "@/generated/prisma/enums";
 import {
@@ -10,7 +10,7 @@ import {
   darkMuted,
   darkTitleMd,
 } from "@/lib/ui/dark-surfaces";
-import { promoteMemberToMonthlyAction } from "@/server/modules/members/actions";
+import { changeMemberToDailyAction, promoteMemberToMonthlyAction } from "@/server/modules/members/actions";
 import { MODALITY_LABEL } from "../../../labels";
 
 const PROMOTE_DESCRIPTION =
@@ -28,42 +28,45 @@ export function PromoteModality({
   modality: PlayerModality;
   status: MemberStatus;
 }) {
-  const [state, formAction, pending] = useActionState(promoteMemberToMonthlyAction, undefined);
+  const toDaily = modality === "MONTHLY";
+  const [state, formAction, pending] = useActionState(toDaily ? changeMemberToDailyAction : promoteMemberToMonthlyAction, undefined);
   const confirmSubmit = useConfirmSubmit();
-  const eligible = modality === "DAILY" && status === "ACTIVE";
+  const eligible = status === "ACTIVE";
 
   return (
     <div className={`flex flex-col gap-2 ${darkCardPad}`}>
       <ActionToast
         state={state}
         successTitle="Modalidade atualizada"
-        errorTitle="Falha ao promover"
+        errorTitle="Falha ao alterar modalidade"
       />
       <h2 className={darkTitleMd}>Modalidade</h2>
       <p className={darkMuted}>
         Modalidade atual:{" "}
         <span className="font-medium text-white">{MODALITY_LABEL[modality]}</span> ({username}).
-        {status !== "ACTIVE" ? " Só diaristas ativos podem ser promovidos." : null}
+        {status !== "ACTIVE" ? " A modalidade pode ser alterada para jogadores ativos." : null}
       </p>
       {eligible ? (
         <form
           action={formAction}
+          className="flex flex-col items-start gap-2"
           onSubmit={confirmSubmit({
-            title: "Promover a mensalista?",
-            description: PROMOTE_DESCRIPTION,
-            confirmLabel: "Promover",
+            title: toDaily ? "Alterar para diarista?" : "Promover a mensalista?",
+            description: toDaily
+              ? "A nova modalidade vale para futuras inscrições e cobranças. Inscrições e cobranças existentes permanecem como estão."
+              : PROMOTE_DESCRIPTION,
+            confirmLabel: toDaily ? "Alterar para diarista" : "Promover",
           })}
         >
           <input type="hidden" name="memberId" value={memberId} />
+          {toDaily ? <TextField name="reason" label="Motivo da alteração" required maxLength={500} /> : null}
           <SubmitButton
             pending={pending}
-            label="Promover a mensalista"
-            pendingLabel="Promovendo…"
+            label={toDaily ? "Alterar para diarista" : "Promover a mensalista"}
+            pendingLabel="Salvando…"
             variant="primary"
           />
         </form>
-      ) : modality === "MONTHLY" ? (
-        <p className={darkMuted}>Este jogador já é mensalista. Não há rebaixamento nesta tela.</p>
       ) : null}
       <FormError message={state?.status === "error" ? state.error : undefined} />
     </div>

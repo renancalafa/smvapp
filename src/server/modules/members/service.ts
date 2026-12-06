@@ -252,6 +252,26 @@ export async function promoteMemberToMonthly(
   viewer: Viewer,
   memberId: string,
 ): Promise<{ previousModality: PlayerModality; newModality: PlayerModality }> {
+  return changeMemberModality(viewer, memberId, "MONTHLY");
+}
+
+export async function changeMemberToDaily(viewer: Viewer, memberId: string, rawReason: string) {
+  if (viewer.member.role !== "ADMIN") {
+    throw new UserFacingError("Acesso restrito a administradores.");
+  }
+  const reason = rawReason.trim();
+  if (!reason || reason.length > 500) {
+    throw new UserFacingError("Informe um motivo com até 500 caracteres.");
+  }
+  return changeMemberModality(viewer, memberId, "DAILY", reason);
+}
+
+async function changeMemberModality(
+  viewer: Viewer,
+  memberId: string,
+  newModality: PlayerModality,
+  reason?: string,
+): Promise<{ previousModality: PlayerModality; newModality: PlayerModality }> {
   if (viewer.member.role !== "ADMIN") {
     throw new UserFacingError("Acesso restrito a administradores.");
   }
@@ -277,19 +297,16 @@ export async function promoteMemberToMonthly(
         },
       });
 
-      if (member.modality === "MONTHLY") {
-        throw new UserFacingError("Este jogador já é mensalista.");
+      if (member.modality === newModality) {
+        throw new UserFacingError(newModality === "MONTHLY" ? "Este jogador já é mensalista." : "Este jogador já é diarista.");
       }
       if (member.status !== "ACTIVE") {
-        throw new UserFacingError("Só é possível promover diaristas ativos.");
-      }
-      if (member.modality !== "DAILY") {
-        throw new UserFacingError("Só diaristas podem ser promovidos a mensalista.");
+        throw new UserFacingError(newModality === "MONTHLY" ? "Só é possível promover diaristas ativos." : "Só é possível alterar mensalistas ativos.");
       }
 
       const updated = await tx.groupMember.updateMany({
-        where: { id: member.id, modality: "DAILY", status: "ACTIVE" },
-        data: { modality: "MONTHLY" },
+        where: { id: member.id, modality: member.modality, status: "ACTIVE" },
+        data: { modality: newModality },
       });
       if (updated.count !== 1) {
         throw new UserFacingError("O jogador foi alterado por outra pessoa. Recarregue a página.");
@@ -301,8 +318,9 @@ export async function promoteMemberToMonthly(
         action: "MEMBER_MODALITY_CHANGED",
         entityType: "GroupMember",
         entityId: member.id,
-        before: { modality: "DAILY" },
-        after: { modality: "MONTHLY" },
+        reason,
+        before: { modality: member.modality },
+        after: { modality: newModality },
         metadata: {
           targetUserId: member.userId,
           targetUsername: member.user.username,
@@ -314,14 +332,14 @@ export async function promoteMemberToMonthly(
         },
       });
 
-      await ensureLateJoinMonthlyChargeInTx(tx, {
+      if (newModality === "MONTHLY") await ensureLateJoinMonthlyChargeInTx(tx, {
         groupId: viewer.group.id,
         memberId: member.id,
         timeZone: viewer.group.timezone,
         actorUserId: viewer.user.id,
       });
 
-      return { previousModality: "DAILY", newModality: "MONTHLY" };
+      return { previousModality: member.modality, newModality };
     },
     { isolationLevel: "Serializable" },
   );
