@@ -82,7 +82,8 @@ check(
     isAdminSubnavActive("/admin/financeiro", "/admin/financeiro") &&
     isAdminSubnavActive("/admin/configuracoes", "/admin/configuracoes") &&
     !isAdminSubnavActive("/admin/configuracoes", "/admin/players") &&
-    ADMIN_SUBNAV.length === 5 &&
+    ADMIN_SUBNAV.length === 6 &&
+    ADMIN_SUBNAV.some((item) => item.href === "/admin/notificacoes") &&
     ADMIN_SUBNAV.some((item) => item.href === "/admin/logs") &&
     ADMIN_SUBNAV.some((item) => item.href === "/admin/financeiro"),
 );

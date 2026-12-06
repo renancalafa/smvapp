@@ -212,7 +212,8 @@ function domainChecks() {
     "admin subnav Phase 2",
     ADMIN_SUBNAV.some((i) => i.href === "/admin/financeiro") &&
       ADMIN_SUBNAV.some((i) => i.href === "/admin/configuracoes") &&
-      ADMIN_SUBNAV.length === 5,
+      ADMIN_SUBNAV.some((i) => i.href === "/admin/notificacoes") &&
+      ADMIN_SUBNAV.length === 6,
   );
 
   const decCivil = { year: 2026, month: 12, day: 1 };

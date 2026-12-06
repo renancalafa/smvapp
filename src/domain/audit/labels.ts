@@ -23,6 +23,7 @@ const ACTION_LABELS: Record<string, string> = {
   RATING_PROPOSAL_SUPERSEDED: "Proposta de nota obsoleta",
   PASSWORD_RESET: "Senha redefinida",
   GROUP_SETTINGS_UPDATED: "Agenda/configurações atualizadas",
+  NOTIFICATION_PUSH_SETTING_UPDATED: "Notificação automática atualizada",
   SESSION_CREATED: "Sessão criada",
   SESSION_SCHEDULE_UPDATED: "Horário da sessão atualizado",
   SESSION_REGISTRATION_OPENED: "Lista de presença aberta",

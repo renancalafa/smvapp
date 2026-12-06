@@ -42,7 +42,7 @@ export type PriorityReminderGateClient = {
     }): Promise<{ id: string } | null>;
   };
   notification: {
-    deleteMany(args: { where: Prisma.NotificationWhereInput }): Promise<{ count: number }>;
+    updateMany(args: Prisma.NotificationUpdateManyArgs): Promise<{ count: number }>;
   };
 };
 
@@ -81,20 +81,20 @@ export async function isPriorityReminderStillDeliverable(
   return Boolean(member);
 }
 
-/** Remove o outbox/inbox do lembrete deste jogador nesta sessão (idempotente). */
+/** Suprime o lembrete sem remover a chave de deduplicação nem o histórico. */
 export async function suppressPriorityReminderForUser(
   client: Pick<PriorityReminderGateClient, "notification">,
   input: { sessionId: string; userId: string },
 ): Promise<number> {
-  const result = await client.notification.deleteMany({
-    where: { dedupeKey: priorityReminderDedupeKey(input.sessionId, input.userId) },
+  const result = await client.notification.updateMany({
+    where: { dedupeKey: priorityReminderDedupeKey(input.sessionId, input.userId), suppressedAt: null },
+    data: { suppressedAt: new Date() },
   });
   return result.count;
 }
 
 /**
- * Se PRIORITY_REMINDER ficou obsoleto (respondeu, prazo passou, cancelou…), apaga a
- * notificação para não ir no push nem ficar na caixa. Outros tipos não são tocados.
+ * Um lembrete obsoleto fica fora do envio sem perder o histórico de entregas.
  */
 export async function suppressStalePriorityReminder(
   client: PriorityReminderGateClient,
@@ -107,18 +107,17 @@ export async function suppressStalePriorityReminder(
   },
 ): Promise<"kept" | "suppressed"> {
   const sessionId = gameSessionIdFromNotificationData(input.data);
-  if (!sessionId) {
-    await client.notification.deleteMany({ where: { id: input.notificationId } });
-    return "suppressed";
-  }
-  const ok = await isPriorityReminderStillDeliverable(client, {
+  const ok = sessionId && await isPriorityReminderStillDeliverable(client, {
     groupId: input.groupId,
     sessionId,
     userId: input.recipientUserId,
     now: input.now,
   });
   if (ok) return "kept";
-  await client.notification.deleteMany({ where: { id: input.notificationId } });
+  await client.notification.updateMany({
+    where: { id: input.notificationId, suppressedAt: null },
+    data: { suppressedAt: input.now },
+  });
   return "suppressed";
 }
 

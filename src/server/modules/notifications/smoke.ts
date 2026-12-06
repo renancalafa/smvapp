@@ -1,14 +1,14 @@
 import "server-only";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { isUuid } from "@/server/modules/members/validation";
-import { dispatchPending, readDispatchConfig, type DispatchEnv, type DispatchResult } from "./dispatch";
+import { dispatchPending, readDispatchConfig, SMOKE_DEDUPE_PREFIX, type DispatchEnv, type DispatchResult } from "./dispatch";
 import type { PushSender } from "./push";
 
-export const SMOKE_DEDUPE_PREFIX = "SMOKE_DISPATCH:";
+export { SMOKE_DEDUPE_PREFIX } from "./dispatch";
 
 type SmokeDb = Pick<
   PrismaClient,
-  "notification" | "notificationDelivery" | "pushSubscription" | "user" | "groupMember" | "gameSession"
+  "notification" | "notificationDelivery" | "pushSubscription" | "user" | "groupMember" | "gameSession" | "notificationPushSetting"
 >;
 
 export type SmokeRequest = {
@@ -65,10 +65,12 @@ export async function assessSmokeDispatch(db: SmokeDb, request: SmokeRequest): P
       recipientUserId: true,
       dedupeKey: true,
       createdAt: true,
+      suppressedAt: true,
       deliveries: { select: { status: true, attempts: true, lastError: true, nextAttemptAt: true, sentAt: true } },
     },
   });
   if (!notification) return { ok: false, reason: "Notificação não encontrada." };
+  if (notification.suppressedAt) return { ok: false, reason: "Notificação suprimida." };
   if (notification.recipientUserId !== request.recipientUserId) {
     return { ok: false, reason: "A notificação não pertence ao usuário informado." };
   }
@@ -164,6 +166,7 @@ export async function runSmokeDispatch(input: {
     env: input.env,
     send: input.send,
     onlyNotificationId: again.notificationId,
+    allowSmokeNotification: true,
   });
   return { mode: "EXECUTE", assessment: again, dispatch: dispatchResult };
 }

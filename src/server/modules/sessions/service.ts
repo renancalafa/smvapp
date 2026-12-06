@@ -35,7 +35,7 @@ type Tx = Prisma.TransactionClient;
 
 const QUEUED: RegistrationStatus[] = ["PARTICIPANT", "WAITLISTED"];
 
-/** Apaga PRIORITY_REMINDER pendente quando o jogador deixa de ser “sem resposta”. */
+/** Suprime PRIORITY_REMINDER quando o jogador deixa de ser “sem resposta”. */
 async function clearPriorityReminderForMember(tx: Tx, sessionId: string, memberId: string): Promise<void> {
   const member = await tx.groupMember.findUnique({
     where: { id: memberId },

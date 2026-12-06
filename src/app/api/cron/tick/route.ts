@@ -1,8 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { db } from "@/server/db";
-import { schedulePushDispatch } from "@/server/modules/notifications/schedule";
+import { dispatchPending } from "@/server/modules/notifications/dispatch";
 import { enqueueDuePriorityReminders } from "@/server/modules/sessions/priority-reminder";
 import { advanceDueSessions, ensureUpcomingSessions } from "@/server/modules/sessions/schedule";
+
+export const maxDuration = 30;
 
 // Agendador externo (ex.: Vercel Cron) chama com "Authorization: Bearer $CRON_SECRET".
 // Tudo é idempotente; as páginas também fazem a mesma avaliação preguiçosa.
@@ -27,6 +29,9 @@ export async function GET(request: Request) {
     advanced += await advanceDueSessions(group.id, now);
     reminded += await enqueueDuePriorityReminders(group.id, now);
   }
-  schedulePushDispatch();
-  return Response.json({ ok: true, created, advanced, reminded });
+  const dispatch = await dispatchPending();
+  return Response.json(
+    { ok: dispatch.reason !== "error", created, advanced, reminded, dispatch },
+    { status: dispatch.reason === "error" ? 503 : 200, headers: { "Cache-Control": "no-store" } },
+  );
 }

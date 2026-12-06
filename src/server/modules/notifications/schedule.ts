@@ -19,10 +19,8 @@ export const pushDispatchRuntime = {
 
 /** Depois do commit. Nunca lança; falha de push fica no log. */
 export function schedulePushDispatch(): void {
-  pushDispatchRuntime.after(() => {
-    void dispatchPending().catch((error) => {
-      console.error("dispatchPending", error);
-    });
+  pushDispatchRuntime.after(async () => {
+    await dispatchPending();
   });
 }
 

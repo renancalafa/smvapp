@@ -1666,6 +1666,7 @@ model Notification {
   data            Json?
   dedupeKey       String           @unique
   readAt          DateTime?        @db.Timestamptz(3)
+  suppressedAt    DateTime?        @db.Timestamptz(3)
   createdAt       DateTime         @default(now()) @db.Timestamptz(3)
 
   group      Group                  @relation(fields: [groupId], references: [id])
@@ -1673,6 +1674,13 @@ model Notification {
   deliveries NotificationDelivery[]
 
   @@index([recipientUserId, createdAt])
+}
+
+/// Global policy for automatic Web Push. One independent row per implemented type.
+model NotificationPushSetting {
+  type         NotificationType @id
+  enabled      Boolean          @default(true)
+  resumedAfter DateTime?        @db.Timestamptz(3)
 }
 
 model NotificationDelivery {

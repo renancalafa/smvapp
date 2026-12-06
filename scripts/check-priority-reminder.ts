@@ -569,7 +569,7 @@ async function scenario(
     })) >= 1,
   );
 
-  // Dispatch-time recheck: responde depois do enqueue → não envia push e apaga inbox.
+  // Uma resposta depois do enqueue suprime o push sem apagar o histórico.
   const gateSession = await createDueSession(tx, {
     groupId: group.id,
     seasonId: season.id,
@@ -628,11 +628,11 @@ async function scenario(
   check("gate: dispatch não envia push após resposta", sent.length === 0, `sent=${sent.length}`);
   check("gate: dispatch conta skipped", result.skipped >= 1, `skipped=${result.skipped}`);
   check(
-    "gate: notificação removida da inbox/outbox",
-    (await tx.notification.count({ where: { id: gateNotif!.id } })) === 0,
+    "gate: notificação marcada como suprimida",
+    (await tx.notification.count({ where: { id: gateNotif!.id, suppressedAt: { not: null } } })) === 1,
   );
 
-  // suppress on respond path (dispatch off): CONFIRM apaga lembrete.
+  // Um lembrete já entregue pode ser suprimido sem bloquear a confirmação.
   const respondSession = await createDueSession(tx, {
     groupId: group.id,
     seasonId: season.id,
@@ -660,7 +660,7 @@ async function scenario(
     },
     select: { id: true, userId: true },
   });
-  await tx.notification.create({
+  const deliveredReminder = await tx.notification.create({
     data: {
       groupId: group.id,
       recipientUserId: respondMember.userId,
@@ -671,6 +671,22 @@ async function scenario(
       dedupeKey: mods.reminder.priorityReminderDedupeKey(respondSession.id, respondMember.userId),
     },
   });
+  const respondSubscription = await tx.pushSubscription.create({
+    data: {
+      userId: respondMember.userId,
+      endpoint: `https://fcm.googleapis.com/fcm/send/pr-respond-${stamp}`,
+      p256dh: "dGVzdC1wMjU2ZGg",
+      auth: "dGVzdC1hdXRo",
+    },
+  });
+  const delivered = await mods.dispatch.dispatchPending({
+    db: tx,
+    env: { PUSH_DISPATCH_ENABLED: "true", DISPATCH_AFTER: new Date(now.getTime() - hour).toISOString() },
+    now,
+    onlyNotificationId: deliveredReminder.id,
+    send: async () => ({ ok: true }),
+  });
+  check("lembrete entregue antes da resposta", delivered.sent === 1);
   const sessionsService = await import("../src/server/modules/sessions/service");
   const viewer = {
     sessionId: "check-priority-reminder",
@@ -678,13 +694,129 @@ async function scenario(
     group: { id: group.id, name: "g", timezone: group.timezone },
     member: { id: respondMember.id, role: "PLAYER" as const, modality: "MONTHLY" as const, status: "ACTIVE" as const },
   };
-  await sessionsService.respondToSession(viewer, respondSession.id, "CONFIRM");
+  const confirmed = await sessionsService.respondToSession(viewer, respondSession.id, "CONFIRM");
+  check("CONFIRM funciona depois de receber o lembrete", confirmed.status === "PARTICIPANT");
   check(
-    "respond CONFIRM remove PRIORITY_REMINDER da inbox",
+    "respond CONFIRM suprime o lembrete e preserva a entrega",
     (await tx.notification.count({
-      where: { dedupeKey: mods.reminder.priorityReminderDedupeKey(respondSession.id, respondMember.userId) },
-    })) === 0,
+      where: { id: deliveredReminder.id, suppressedAt: { not: null } },
+    })) === 1 &&
+    (await tx.notificationDelivery.count({
+      where: { notificationId: deliveredReminder.id, subscriptionId: respondSubscription.id, status: "SENT" },
+    })) === 1,
   );
+
+  const { getNotificationPushSettings, updateNotificationPushSetting } =
+    await import("../src/server/modules/notifications/settings");
+  const { sendTestPush } = await import("../src/server/modules/notifications/push");
+  const type = "PRIORITY_REMINDER" as const;
+  const before = await getNotificationPushSettings();
+  check("cinco tipos implementados na configuração global", before.length === 5);
+  const rejected = await updateNotificationPushSetting(viewer, type, false).then(() => false, () => true);
+  check("jogador não pode alterar configuração global", rejected);
+
+  await tx.groupMember.update({ where: { id: respondMember.id }, data: { role: "ADMIN" } });
+  const admin = { ...viewer, member: { ...viewer.member, role: "ADMIN" as const } };
+  const otherGroup = await tx.group.create({
+    data: { name: "Outro grupo de teste", slug: `pr-settings-${stamp}`, timezone: group.timezone },
+  });
+  const otherSeason = await tx.season.create({
+    data: { groupId: otherGroup.id, name: "Teste", startsOn: new Date(now.getTime() - 86400000), endsOn: new Date(now.getTime() + 86400000) },
+  });
+  await tx.groupMember.create({
+    data: { groupId: otherGroup.id, userId: viewer.user.id, role: "PLAYER", modality: "MONTHLY", baseRating: 3, status: "ACTIVE" },
+  });
+  const otherSession = await createDueSession(tx, {
+    groupId: otherGroup.id,
+    seasonId: otherSeason.id,
+    now,
+    priorityReminderAt: new Date(now.getTime() - hour),
+    priorityDeadlineAt: new Date(now.getTime() + 6 * hour),
+  });
+  const queue = (key: string, createdAt?: Date) => tx.notification.create({
+    data: {
+      type, title: "Lembrete", body: "Teste",
+      groupId: otherGroup.id, recipientUserId: viewer.user.id, dedupeKey: `settings:${stamp}:${key}`,
+      data: { gameSessionId: otherSession.id, url: `/sessions/${otherSession.id}` },
+      createdAt,
+    },
+  });
+  const unsent = await queue("before");
+  const delivery = await tx.notificationDelivery.create({
+    data: { notificationId: unsent.id, subscriptionId: respondSubscription.id },
+  });
+  const dispatchOptions = {
+    db: tx,
+    env: { PUSH_DISPATCH_ENABLED: "true", DISPATCH_AFTER: new Date(now.getTime() - hour).toISOString() },
+  };
+  let automaticSends = 0;
+  const mockSend = async () => {
+    automaticSends += 1;
+    return { ok: true as const };
+  };
+  await Promise.all([
+    updateNotificationPushSetting(admin, type, false),
+    updateNotificationPushSetting(admin, "LIST_OPENED", false),
+  ]);
+  const disabled = await getNotificationPushSettings();
+  check("alterar tipos simultaneamente não sobrescreve outros controles",
+    disabled.filter((row) => !row.enabled).length === 2 &&
+    disabled.find((row) => row.type === type)?.enabled === false &&
+    disabled.find((row) => row.type === "LIST_OPENED")?.enabled === false);
+  const whileDisabled = await queue("disabled");
+  for (const id of [unsent.id, whileDisabled.id]) {
+    await mods.dispatch.dispatchPending({ ...dispatchOptions, onlyNotificationId: id, send: mockSend });
+  }
+  check("configuração global bloqueia avisos antigos e novos de outro grupo", automaticSends === 0);
+  const direct = await sendTestPush({ userId: viewer.user.id, groupId: group.id }, respondSubscription.endpoint,
+    async () => ({ ok: true }));
+  check("teste direto funciona com tipo desativado", direct.status === "sent");
+
+  await updateNotificationPushSetting(admin, type, true);
+  const resume = await tx.notificationPushSetting.findUniqueOrThrow({ where: { type } });
+  for (const id of [unsent.id, whileDisabled.id]) {
+    await mods.dispatch.dispatchPending({ ...dispatchOptions, onlyNotificationId: id, send: mockSend });
+  }
+  check("reativação não reenvia e mantém o histórico", automaticSends === 0 &&
+    await tx.notification.count({ where: { id: { in: [unsent.id, whileDisabled.id] } } }) === 2 &&
+    await tx.notificationDelivery.count({ where: { id: delivery.id, status: "PENDING" } }) === 1);
+
+  const fresh = await queue("resumed", new Date(resume.resumedAfter!.getTime() + 1));
+  const racingDb = {
+    notification: tx.notification,
+    notificationDelivery: tx.notificationDelivery,
+    gameSession: tx.gameSession,
+    groupMember: tx.groupMember,
+    pushSubscription: tx.pushSubscription,
+    notificationPushSetting: new Proxy(tx.notificationPushSetting, {
+      get(target, prop, receiver) {
+        if (prop !== "findUnique") return Reflect.get(target, prop, receiver);
+        return async (args: Parameters<typeof target.findUnique>[0]) => {
+          await updateNotificationPushSetting(admin, type, false);
+          return target.findUnique(args);
+        };
+      },
+    }),
+  };
+  const raced = await mods.dispatch.dispatchPending({
+    ...dispatchOptions, db: racingDb, onlyNotificationId: fresh.id, send: mockSend,
+  });
+  check("desativação após claim bloqueia chamada ao provedor",
+    raced.claimed === 1 && raced.skipped === 1 && automaticSends === 0);
+  await updateNotificationPushSetting(admin, type, true);
+  const again = await tx.notificationPushSetting.findUniqueOrThrow({ where: { type } });
+  const newNotice = await queue("new", new Date(again.resumedAfter!.getTime() + 1));
+  await mods.dispatch.dispatchPending({ ...dispatchOptions, onlyNotificationId: newNotice.id, send: mockSend });
+  check("novo aviso após reativação pode ser entregue", Number(automaticSends) === 1);
+  const audits = await tx.auditLog.findMany({
+    where: { action: "NOTIFICATION_PUSH_SETTING_UPDATED", entityId: type, actorUserId: admin.user.id },
+  });
+  check("auditoria registra admin, tipo e transições anteriores e novas",
+    audits.length === 4 && audits.every((row) => {
+      const old = row.before as { type: string; enabled: boolean };
+      const next = row.after as { type: string; enabled: boolean };
+      return old.type === type && next.type === type && old.enabled !== next.enabled;
+    }));
 
   await tx.groupSettings.update({
     where: { groupId: group.id },

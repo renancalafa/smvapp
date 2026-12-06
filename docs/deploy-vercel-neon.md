@@ -162,6 +162,20 @@ Para reativar:
 
 A rota continua protegida: sem `CRON_SECRET` definido, ou com segredo errado, responde 401.
 
+#### Preparar o agendamento de Web Push
+
+Configure um agendador externo inicialmente pausado. Use `GET https://smvapp-orcin.vercel.app/api/cron/tick` a cada minuto, com o cabeçalho `Authorization: Bearer <CRON_SECRET>` obtido do armazenamento de segredos do agendador. Configure timeout de 35 segundos e evite execuções sobrepostas. Um ambiente com cron nativo de um minuto pode usar a mesma rota e a expressão `* * * * *`. Nenhum cron de produção é instalado por este repositório.
+
+O tick executa a agenda e aguarda um lote do dispatcher. Um erro interno de dispatch retorna HTTP 503. Falhas individuais do provedor aparecem no resultado e o próximo tick processa as tentativas vencidas. O processamento pós-resposta das telas e ações também aguarda o dispatcher.
+
+Para ativar em um release futuro já aprovado:
+
+1. Aplique a migration de supressão antes de publicar o código e mantenha `PUSH_DISPATCH_ENABLED` desligado durante a implantação inicial.
+2. Verifique VAPID, a autenticação do agendador e o monitoramento de `dispatch.reason`, `sent`, `failed` e da fila pendente.
+3. Defina `DISPATCH_AFTER` como um instante ISO 8601 com fuso, em UTC, no início da janela de ativação autorizada. Não reutilize cortes de testes ou anteriores à ativação. O dispatcher também descarta para envio avisos com mais de 24 horas e ignora fixtures `SMOKE_DISPATCH:` no caminho periódico.
+4. Publique as variáveis aprovadas com `PUSH_DISPATCH_ENABLED=true` e só então retome o agendador. Confira os primeiros lotes com contas que consentiram. O botão **Enviar teste** em Conta continua sendo um envio direto.
+5. Se houver problema, pause o agendador e publique um deployment com `PUSH_DISPATCH_ENABLED` desligado ou restaure o último deployment desativado. Pausar só o agendador não interrompe os envios pós-resposta. Preserve o corte e o histórico de entregas.
+
 ### 7. Smoke test pós-deploy
 
 - [ ] Login + troca de senha (`__Host-smv_session` em HTTPS)

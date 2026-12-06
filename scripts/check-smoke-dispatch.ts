@@ -108,7 +108,7 @@ async function main() {
                 data: {
                   groupId: group.id,
                   recipientUserId: userId,
-                  type: "WAITLIST_PROMOTED",
+                  type: dedupe.startsWith("SMOKE_DISPATCH:") ? "WAITLIST_PROMOTED" : "MONTHLY_DECLINED",
                   title: "SMV teste",
                   body: "Notificação de teste do dispatcher.",
                   data: { url: "/account" },
@@ -139,6 +139,7 @@ async function main() {
               now: after,
               send: okSender,
               onlyNotificationId: aliceNote.id,
+              allowSmokeNotification: true,
             });
             const bobDeliveries = await tx.notificationDelivery.count({ where: { notificationId: bobNote.id } });
             check(
@@ -161,6 +162,8 @@ async function main() {
               now: after,
               send: okSender,
             });
+            check("dispatcher periódico não envia fixtures de smoke",
+              await tx.notificationDelivery.count({ where: { notificationId: bobNote.id } }) === 0);
             check(
               "sem filtro, o dispatcher continua alcançando as notificações elegíveis",
               unfiltered.sent >= 2 &&
@@ -176,6 +179,7 @@ async function main() {
               now: after,
               send: okSender,
               onlyNotificationId: old.id,
+              allowSmokeNotification: true,
             });
             check(
               "id antigo continua excluído pelo corte",
@@ -196,8 +200,8 @@ async function main() {
             const soloUser = await makeUser("s");
             await makeMember(soloUser.id);
             await makeSub(soloUser.id);
-            const soloCutoff = new Date("2026-12-01T00:00:00.000Z");
-            const solo = await enqueue(soloUser.id, `SMOKE_DISPATCH:${soloUser.id}:${stamp}`, new Date("2026-12-01T00:01:00.000Z"));
+            const soloCutoff = new Date(Date.now() - 60_000);
+            const solo = await enqueue(soloUser.id, `SMOKE_DISPATCH:${soloUser.id}:${stamp}`, new Date());
             const soloRequest = {
               notificationId: solo.id,
               recipientUserId: soloUser.id,
@@ -357,6 +361,7 @@ async function runConcurrent(
       now: new Date("2026-12-03T00:01:00.000Z"),
       send: slow,
       onlyNotificationId: note.id,
+      allowSmokeNotification: true,
     };
     const [a, b] = await Promise.all([
       dispatch.dispatchPending({ ...opts, db: clientA }),

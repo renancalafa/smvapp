@@ -4,6 +4,7 @@ export const ADMIN_SUBNAV = [
   { href: "/admin/sessions", label: "Sessões" },
   { href: "/admin/financeiro", label: "Financeiro" },
   { href: "/admin/configuracoes", label: "Configurações" },
+  { href: "/admin/notificacoes", label: "Notificações" },
   { href: "/admin/logs", label: "Logs" },
 ] as const;
 

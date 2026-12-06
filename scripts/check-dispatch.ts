@@ -90,6 +90,8 @@ async function main() {
   );
   const cfg = dispatch.readDispatchConfig({ PUSH_DISPATCH_ENABLED: "true", DISPATCH_AFTER: CUTOFF });
   check("corte ISO aceito", cfg.ok && cfg.cutoff.toISOString() === CUTOFF);
+  check("corte sem fuso é recusado",
+    !dispatch.readDispatchConfig({ PUSH_DISPATCH_ENABLED: "true", DISPATCH_AFTER: "2026-11-05T22:00:00" }).ok);
   check("backoff 1ª falha = 30s", dispatch.dispatchBackoffMs(1) === 30_000);
   check("backoff 2ª falha = 60s", dispatch.dispatchBackoffMs(2) === 60_000);
   check("backoff 5ª falha limitado a 1h", dispatch.dispatchBackoffMs(8) === 3_600_000);
@@ -147,7 +149,7 @@ async function main() {
                 data: {
                   groupId: group.id,
                   recipientUserId: userId,
-                  type: "WAITLIST_PROMOTED",
+                  type: "MONTHLY_DECLINED",
                   title: "Você entrou na pelada!",
                   body: "Uma vaga foi liberada.",
                   data,
@@ -203,6 +205,15 @@ async function main() {
               "corte histórico: não envia notificação antiga",
               cutoffRun.sent === 0 && sent.length === 0 && histDelivery === 0,
             );
+            const stale = await enqueue(alice.id, `stale:${alice.id}`, afterCutoff);
+            const staleRun = await dispatch.dispatchPending({
+              ...dispatchOpts,
+              now: new Date(afterCutoff.getTime() + 25 * 60 * 60 * 1000),
+              onlyNotificationId: stale.id,
+              send: okSender,
+            });
+            check("aviso envelhecido não volta ao push mesmo após o corte", staleRun.scanned === 0 && sent.length === 0);
+            await tx.notification.update({ where: { id: stale.id }, data: { suppressedAt: afterCutoff } });
 
             const live = await enqueue(alice.id, `live:${alice.id}`, afterCutoff);
             sent.length = 0;
@@ -256,6 +267,23 @@ async function main() {
               "membro inativo: não envia",
               sent.length === 0 && (await tx.notificationDelivery.count({ where: { notificationId: inactiveNote.id } })) === 0,
             );
+
+            await makeSub(alice.id);
+            const multiDevice = await enqueue(alice.id, `multi:${alice.id}`, afterCutoff);
+            const firstDevice = await dispatch.dispatchPending({
+              ...dispatchOpts, onlyNotificationId: multiDevice.id, batchSize: 1, send: okSender,
+            });
+            check("limite do lote preserva o segundo dispositivo pendente",
+              firstDevice.sent === 1 && await tx.notificationDelivery.count({
+                where: { notificationId: multiDevice.id, status: "PENDING" },
+              }) === 1);
+            const secondDevice = await dispatch.dispatchPending({
+              ...dispatchOpts, onlyNotificationId: multiDevice.id, batchSize: 1, send: okSender,
+            });
+            check("próximo lote entrega ao segundo dispositivo sem reenviar ao primeiro",
+              secondDevice.sent === 1 && await tx.notificationDelivery.count({
+                where: { notificationId: multiDevice.id, status: "SENT" },
+              }) === 2);
 
             const expUser = await makeUser("e");
             await makeMember(expUser.id);
@@ -393,6 +421,9 @@ async function main() {
               })(),
             );
             check("after() só depois do commit", workDone && scheduled.length === 1);
+            const afterWork = scheduled[0]?.();
+            check("after() recebe a promessa do dispatcher", afterWork instanceof Promise);
+            await afterWork;
 
             scheduled.length = 0;
             await schedule
@@ -479,7 +510,7 @@ async function runCommittedTests(
       data: {
         groupId: group.id,
         recipientUserId: user.id,
-        type: "WAITLIST_PROMOTED",
+        type: "MONTHLY_DECLINED",
         title: "Você entrou na pelada!",
         body: "Uma vaga foi liberada.",
         data: { url: "/sessions/x" },
@@ -550,7 +581,7 @@ async function runCommittedTests(
       data: {
         groupId: group.id,
         recipientUserId: failUser.id,
-        type: "WAITLIST_PROMOTED",
+        type: "MONTHLY_DECLINED",
         title: "t",
         body: "b",
         data: { url: "/account" },
