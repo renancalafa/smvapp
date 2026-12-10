@@ -43,8 +43,9 @@ function teamTotal(team: DrawPlayer[]): number {
 }
 
 function costOf(teams: DrawPlayer[][]): Cost {
-  const totals = teams.map(teamTotal);
-  const tops = teams.map((team) => team.filter((player) => player.strength >= TOP_STRENGTH).length);
+  const fullSize = Math.max(...teams.map((team) => team.length));
+  const totals = teams.map((team) => teamTotal(team) * fullSize / team.length);
+  const tops = teams.map((team) => team.filter((player) => player.strength >= TOP_STRENGTH).length * fullSize / team.length);
   const mean = totals.reduce((sum, value) => sum + value, 0) / totals.length;
   return [
     Math.max(...totals) - Math.min(...totals),
@@ -98,7 +99,7 @@ function optionsCompatible(
 ): boolean {
   const a = ids(left);
   const b = ids(right);
-  if (partitionDistance(a, b) < minDifference) return false;
+  if (partitionDistance(a, b, true) < minDifference) return false;
   if (maxOverlap !== null && maxTeamOverlap(a, b) > maxOverlap) return false;
   return true;
 }
@@ -112,6 +113,7 @@ export function generateDrawOptions(input: {
   players: DrawPlayer[];
   teamCount: number;
   teamSize: number;
+  incompleteSize?: number;
   optionsCount: number;
   minDifference: number;
   rng: Rng;
@@ -121,12 +123,16 @@ export function generateDrawOptions(input: {
    */
   fixedTeam?: DrawPlayer[];
 }): GeneratedDraw {
-  const { players, teamCount, teamSize, optionsCount, minDifference, rng, fixedTeam } = input;
+  const { players, teamCount, teamSize, incompleteSize, optionsCount, minDifference, rng, fixedTeam } = input;
   if (fixedTeam && fixedTeam.length !== teamSize) {
     throw new DrawGenerationError(`A panela precisa ter exatamente ${teamSize} jogadores.`);
   }
-  if (players.length !== teamCount * teamSize) {
-    throw new DrawGenerationError(`São necessários ${teamCount * teamSize} jogadores para ${teamCount} times de ${teamSize}.`);
+  const expected = (teamCount - 1) * teamSize + (incompleteSize ?? teamSize);
+  if (incompleteSize !== undefined && (!Number.isInteger(incompleteSize) || incompleteSize < 1 || incompleteSize >= teamSize)) {
+    throw new DrawGenerationError("Tamanho do time incompleto inválido.");
+  }
+  if (players.length !== expected) {
+    throw new DrawGenerationError(`São necessários ${expected} jogadores para ${teamCount} times de ${teamSize}.`);
   }
   if (optionsCount < 1) throw new DrawGenerationError("A sessão precisa de pelo menos uma opção de sorteio.");
   if (fixedTeam) {
@@ -142,7 +148,7 @@ export function generateDrawOptions(input: {
   const candidates = new Map<string, { teams: DrawPlayer[][]; cost: Cost }>();
   for (let restart = 0; restart < CANDIDATE_RESTARTS; restart++) {
     const order = shuffle(players, rng);
-    const teams = Array.from({ length: teamCount }, (_, index) => order.slice(index * teamSize, (index + 1) * teamSize));
+    const teams = Array.from({ length: teamCount }, (_, index) => order.slice(index * teamSize, index * teamSize + (index === teamCount - 1 ? incompleteSize ?? teamSize : teamSize)));
     const cost = improve(teams, fixedTeam);
     const key = canonicalKey(ids(teams));
     if (!candidates.has(key)) candidates.set(key, { teams, cost });
@@ -189,7 +195,7 @@ export function generateDrawOptions(input: {
     for (let j = i + 1; j < chosen.length; j++) {
       const left = ids(chosen[i].teams);
       const right = ids(chosen[j].teams);
-      const distance = partitionDistance(left, right);
+      const distance = partitionDistance(left, right, true);
       const overlap = maxTeamOverlap(left, right);
       optionDistance = optionDistance === null ? distance : Math.min(optionDistance, distance);
       maxOverlapFound = maxOverlapFound === null ? overlap : Math.max(maxOverlapFound, overlap);
@@ -207,12 +213,13 @@ export function generateDrawOptions(input: {
 
 /** Times a sortear conforme a quantidade de participantes (PROJECT.md, seção 12). */
 export type DrawPlan =
-  | { ok: true; teamCount: number; rotatorsRequired: number }
+  | { ok: true; teamCount: number; rotatorsRequired: number; incompleteSize?: number }
   | { ok: false; error: string };
 
 export function planDraw(input: {
   participants: number;
   teamSize: number;
+  officialIncompleteTeam?: boolean;
   overflowMode: "FIXED_TEAMS" | "FLEXIBLE_ROTATION" | null;
 }): DrawPlan {
   const { participants, teamSize, overflowMode } = input;
@@ -229,6 +236,9 @@ export function planDraw(input: {
   }
   if (overflowMode === "FIXED_TEAMS") {
     return { ok: false, error: `Em times fixos a sessão precisa ter exatamente ${three} participantes.` };
+  }
+  if (input.officialIncompleteTeam) {
+    return { ok: true, teamCount: 4, rotatorsRequired: 0, incompleteSize: participants - three };
   }
   return { ok: true, teamCount: 3, rotatorsRequired: participants - three };
 }

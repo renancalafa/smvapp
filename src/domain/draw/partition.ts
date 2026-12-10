@@ -36,11 +36,12 @@ export function teamOverlapMatrix(a: Partition, b: Partition): number[][] {
  * no melhor pareamento entre os times: N − max_σ Σ |a_i ∩ b_σ(i)|. Força bruta sobre
  * as permutações (até 4 times = 24).
  */
-export function partitionDistance(a: Partition, b: Partition): number {
+export function partitionDistance(a: Partition, b: Partition, preserveTeamSizes = false): number {
   const overlap = teamOverlapMatrix(a, b);
   const total = a.reduce((sum, team) => sum + team.length, 0);
   let best = 0;
   for (const sigma of permutations(a.length)) {
+    if (preserveTeamSizes && sigma.some((j, i) => a[i].length !== b[j].length)) continue;
     const matched = sigma.reduce((sum, j, i) => sum + overlap[i][j], 0);
     if (matched > best) best = matched;
   }

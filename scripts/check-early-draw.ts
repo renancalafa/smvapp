@@ -159,6 +159,11 @@ async function main() {
     const [m1, m2, m3, m4, m5, m6, m7, m8, m9] = monthly;
     const [d1, d2, d3] = daily;
     const adminViewer = viewerOf(group, admin);
+    // Exercise roster rules without depending on whichever ratings were seeded.
+    await tx.groupMember.updateMany({
+      where: { id: { in: [...monthly, ...daily].map(({ id }) => id) } },
+      data: { baseRating: 3 },
+    });
 
     const now = Date.now();
     const hour = 3_600_000;
@@ -267,7 +272,7 @@ async function main() {
     const poolsAtDraw = await rotationPools(rotation);
     check(
       "rotativos: sorteio antecipado com 3 times + rotativo marcado pelo ADMIN",
-      rotationDraw.status === "VOTING" &&
+      rotationDraw.status === "PRE_VOTING" &&
         rotationAudit?.earlyDraw === true &&
         rotationAudit.rotators === 1 &&
         poolsAtDraw.length === 2 &&
@@ -278,6 +283,7 @@ async function main() {
       async () => draws.setRotating(adminViewer, rotation, (await registrationIn(rotation, m1))!.id, true),
       "Já existe um sorteio ativo. Para mudar a formação, invalide-o antes.",
     );
+    await draws.openDrawVoting(adminViewer, rotation, rotationDrawRow.id);
     await respondIn(rotation, m8, "CONFIRM");
     const m8Rotation = await registrationIn(rotation, m8);
     check(
@@ -372,7 +378,8 @@ async function main() {
     const generated = await draws.generateDraw(adminViewer, sessionId);
     const first = await activeDraw();
     const firstAudit = (await generatedAudit(first.id)).after as { earlyDraw?: boolean } | null;
-    check("sorteio antecipado: cheia com times completos abre a votação", generated.status === "VOTING");
+    check("sorteio antecipado: cheia com times completos abre a pré-votação", generated.status === "PRE_VOTING");
+    await draws.openDrawVoting(adminViewer, sessionId, first.id);
     check("sorteio antecipado: AuditLog com earlyDraw = true", firstAudit?.earlyDraw === true);
     const optionsAtStart = await optionRows(first.id);
     await draws.castVote(viewerOf(group, m1), sessionId, first.id, first.options[0].id);
@@ -449,6 +456,7 @@ async function main() {
     // Novo sorteio antecipado.
     await draws.generateDraw(adminViewer, sessionId);
     const second = await activeDraw();
+    await draws.openDrawVoting(adminViewer, sessionId, second.id);
     const secondAudit = (await generatedAudit(second.id)).after as { earlyDraw?: boolean } | null;
     check(
       "novo sorteio antecipado referencia o invalidado",

@@ -1,5 +1,5 @@
 import "server-only";
-import { resolveLineup, auditReplacements, readMatchReplacements } from "./replacements";
+import { resolveLineup, persistBorrowing, releaseBorrowing, auditReplacements, readMatchReplacements } from "./replacements";
 import type { Replacement, ReplacementEdit } from "@/domain/match/replacements";
 import { isAwaitingKickoff } from "@/domain/match/kickoff";
 import {
@@ -17,6 +17,7 @@ import {
 } from "@/server/audit";
 import type { Viewer } from "@/server/auth/dal";
 import { ConflictError, UserFacingError } from "@/server/errors";
+import { db } from "@/server/db";
 import { logOperation } from "@/server/observability/log";
 import { withLockedSession } from "@/server/modules/sessions/service";
 import { beginIdempotentOperation, completeIdempotentOperation, hashRequest } from "./idempotency";
@@ -359,6 +360,18 @@ async function assertPlayablePair(tx: Tx, sessionId: string, teamAId: string, te
  * Confirma os times da próxima partida (ou troca os de uma partida ainda sem apito).
  * NÃO liga o cronômetro e NÃO congela a lista.
  */
+export async function previewBorrowing(
+  viewer: Viewer, sessionId: string, teamAId: string, teamBId: string, edits: ReplacementEdit[], borrowerIds: string[],
+) {
+  const session = await db.gameSession.findFirst({ where: { id: sessionId, groupId: viewer.group.id }, select: { id: true } });
+  if (!session || teamAId === teamBId) throw new UserFacingError("Confronto inválido.");
+  await assertPlayablePair(db, sessionId, teamAId, teamBId);
+  const finished = await loadFinishedScores(db, sessionId);
+  const { borrowing, unfilled, balance } = await resolveLineup(db, sessionId, [teamAId, teamBId], new Date(),
+    finished.at(-1), edits, borrowerIds);
+  return { borrowing, unfilled, balance };
+}
+
 export async function confirmMatchTeams(
   viewer: Viewer,
   sessionId: string,
@@ -570,7 +583,7 @@ async function applyKickoffClock(
 export async function startMatchClock(
   viewer: Viewer,
   sessionId: string,
-  input: { matchId: string; expectedVersion: number; operationId: string; replacements?: ReplacementEdit[] },
+  input: { matchId: string; expectedVersion: number; operationId: string; replacements?: ReplacementEdit[]; borrowerIds?: string[] },
 ): Promise<MatchView> {
   return withMatchCommand(
     { viewer, sessionId, operationId: input.operationId, commandType: "MATCH_KICKOFF", request: input },
@@ -595,7 +608,8 @@ export async function startMatchClock(
         throw new UserFacingError("O cronômetro desta partida já foi ligado.");
       }
       const finished = await loadFinishedScores(tx, sessionId);
-      const lineup = await resolveLineup(tx, sessionId, [match.teamAId, match.teamBId], now, finished.at(-1), input.replacements);
+      const lineup = await resolveLineup(tx, sessionId, [match.teamAId, match.teamBId], now, finished.at(-1), input.replacements, input.borrowerIds);
+      if (lineup.unfilled) throw new UserFacingError(`Escalação incompleta: faltam ${lineup.unfilled} jogadores elegíveis.`);
       if (!lineup.rosterA.length || !lineup.rosterB.length) {
         throw new UserFacingError("Cada time precisa de pelo menos um participante disponível.");
       }
@@ -604,6 +618,7 @@ export async function startMatchClock(
         data: [...lineup.rosterA, ...lineup.rosterB].map((player) => ({ ...player, matchId: match.id })),
       });
       await auditReplacements(tx, viewer, sessionId, match.id, input.operationId, input.expectedVersion + 1, lineup);
+      await persistBorrowing(tx, sessionId, match.id, now, viewer.user.id, lineup);
       await applyKickoffClock(tx, viewer, sessionId, match, now, input.operationId);
       return buildMatchView(tx, match.id);
     },
@@ -617,7 +632,7 @@ export async function startMatchClock(
 export async function kickoffMatchWithTeams(
   viewer: Viewer,
   sessionId: string,
-  input: { operationId: string; expectedSequence: number; teamAId: string; teamBId: string; replacements?: ReplacementEdit[] },
+  input: { operationId: string; expectedSequence: number; teamAId: string; teamBId: string; replacements?: ReplacementEdit[]; borrowerIds?: string[] },
 ): Promise<MatchView> {
   if (!isUuid(input.operationId) || !isUuid(input.teamAId) || !isUuid(input.teamBId)) {
     throw new UserFacingError("Requisição inválida.");
@@ -678,7 +693,8 @@ export async function kickoffMatchWithTeams(
         throw new ConflictError(await buildMatchView(tx, existing.id));
       }
 
-      const lineup = await resolveLineup(tx, session.id, [input.teamAId, input.teamBId], now, finished.at(-1), input.replacements);
+      const lineup = await resolveLineup(tx, session.id, [input.teamAId, input.teamBId], now, finished.at(-1), input.replacements, input.borrowerIds);
+      if (lineup.unfilled) throw new UserFacingError(`Escalação incompleta: faltam ${lineup.unfilled} jogadores elegíveis.`);
       if (!lineup.rosterA.length || !lineup.rosterB.length) {
         throw new UserFacingError("Cada time precisa de pelo menos um participante disponível.");
       }
@@ -754,6 +770,7 @@ export async function kickoffMatchWithTeams(
       }
 
       await auditReplacements(tx, viewer, session.id, matchId, input.operationId, existing ? existing.version + 1 : 0, lineup);
+      await persistBorrowing(tx, sessionId, matchId, now, viewer.user.id, lineup);
       await applyKickoffClock(
         tx,
         viewer,
@@ -1047,6 +1064,11 @@ export async function finishMatch(
           metadata: { operationId: input.operationId, atFinish: true },
         });
       }
+      const stayingTeamId = penaltyWinnerTeamId ?? (scoreA > scoreB ? match.teamAId : scoreB > scoreA ? match.teamBId : null);
+      const stayingLoans = stayingTeamId ? await tx.matchBorrowing.findMany({
+        where: { matchId: match.id, receivingTeamId: stayingTeamId }, select: { memberId: true },
+      }) : [];
+      await releaseBorrowing(tx, match.id, now, "TEAM_LEFT_PITCH", new Set(stayingLoans.map(({ memberId }) => memberId)));
       await writeAuditLog(tx, {
         groupId: viewer.group.id,
         actorUserId: viewer.user.id,
@@ -1173,6 +1195,24 @@ export async function substituteMatchPlayer(
       });
       const officialOutgoing = official.find((row) => row.memberId === input.outMemberId);
       const incomingHome = official.find((row) => row.memberId === input.inMemberId)?.sessionTeamId;
+      const loan = await tx.matchBorrowing.findFirst({
+        where: { matchId: match.id, memberId: input.outMemberId },
+        orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+      });
+      if (loan && loan.action !== "RELEASED") {
+        const activeBorrower = await tx.groupMember.count({
+          where: { id: input.inMemberId, groupId: viewer.group.id, status: "ACTIVE", user: { disabledAt: null } },
+        });
+        if (!activeBorrower || !incomingHome || incomingHome === match.teamAId || incomingHome === match.teamBId) {
+          throw new UserFacingError("Um jogador emprestado só pode ser substituído por alguém de um time que está descansando.");
+        }
+        const shared = { gameSessionId: sessionId, matchId: match.id, receivingTeamId: outgoing.teamId,
+          occurredAt: now, operatorId: viewer.user.id };
+        await tx.matchBorrowing.createMany({ data: [
+          { ...shared, memberId: loan.memberId, homeTeamId: loan.homeTeamId, action: "RELEASED", releaseReason: "LIVE_SUBSTITUTION" },
+          { ...shared, memberId: input.inMemberId, homeTeamId: incomingHome, action: "MANUAL" },
+        ] });
+      }
       const slot = prior?.outMemberId ?? (officialOutgoing?.sessionTeamId === outgoing.teamId ? input.outMemberId : null);
       if (slot) {
         const next = active.filter((row) => row.outMemberId !== slot);

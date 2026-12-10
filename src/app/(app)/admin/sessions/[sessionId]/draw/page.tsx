@@ -27,6 +27,7 @@ import { allocationPhase, effectiveCapacity } from "@/server/modules/sessions/en
 import { getSessionBoard } from "@/server/modules/sessions/queries";
 import { syncSessionsForRead } from "@/server/modules/sessions/sync";
 import { drawStatusText } from "../../../../sessions/draw/draw-section";
+import { DraftEditor } from "./draft-editor";
 import { OptionCard } from "../../../../sessions/draw/option-card";
 import { extraordinaryLabel, formatDateTime, formatSessionTitle } from "../../../../sessions/format";
 import { OperateMatchesLink } from "../operate-matches-link";
@@ -71,13 +72,14 @@ export default async function AdminDrawPage({ params }: { params: Promise<{ sess
   const three = formation.teamSize * 3;
   const four = formation.teamSize * 4;
   const overflowRange = participants > three && participants < four;
-  const plan = planDraw({ participants, teamSize: formation.teamSize, overflowMode: formation.overflowMode });
+  const plan = planDraw({ participants, teamSize: formation.teamSize, overflowMode: formation.overflowMode,
+    officialIncompleteTeam: formation.officialIncompleteTeam });
   const beforeDeadline = allocationPhase(formation, new Date()) === "PRIORITY";
   const earlyAllowed = beforeDeadline && earlyDrawAllowed({ participants, capacity: effectiveCapacity(formation) });
   const rotatorsMarked = formation.participants.filter((participant) => participant.isRotating).length;
   const showRotators = formation.overflowMode === "FLEXIBLE_ROTATION" && plan.ok && plan.rotatorsRequired > 0;
 
-  const allocatedForRatings = formation.participants.filter((participant) => !participant.isRotating);
+  const allocatedForRatings = formation.participants.filter((participant) => !showRotators || !participant.isRotating);
   const completeness = assessRatingCompleteness(
     allocatedForRatings.map((participant) => ({
       memberId: participant.id,
@@ -235,7 +237,7 @@ function ActiveDraw({
     <section className="flex flex-col gap-3">
       <div>
         <h2 className={shellTitleMd}>Sorteio {draw.sequence}</h2>
-        <p className={shellSubtext}>{drawStatusText(draw)}</p>
+        <p className={shellSubtext}>{draw.status === "PRE_VOTING" ? "Pré-votação · somente administradores" : drawStatusText(draw)}</p>
         <p className={shellMutedXs}>
           Gerado {formatDateTime(draw.createdAt, timeZone)}
           {draw.optionDistance !== null &&
@@ -273,6 +275,7 @@ function ActiveDraw({
         />
       )}
 
+      {canCommand && draw.status === "PRE_VOTING" ? <DraftEditor key={draw.id} draw={draw} sessionId={sessionId} /> :
       <div className="grid gap-3 md:grid-cols-2">
         {draw.options.map((option) => (
           <OptionCard
@@ -282,13 +285,14 @@ function ActiveDraw({
             mine={false}
           />
         ))}
-      </div>
+      </div>}
 
       {canCommand && (
         <InvalidateDrawForm
           sessionId={sessionId}
           drawId={draw.id}
           decided={draw.status === "DECIDED"}
+          draftRevision={draw.status === "PRE_VOTING" ? draw.revision ?? 0 : undefined}
           advanced={advanced}
         />
       )}

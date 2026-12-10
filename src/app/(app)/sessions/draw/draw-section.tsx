@@ -6,6 +6,8 @@ import { VoteButton } from "./vote-button";
 export function drawStatusText(draw: DrawView): string {
   const winner = draw.options.find((option) => option.id === draw.winningOptionId);
   switch (draw.status) {
+    case "PRE_VOTING":
+      return "A inscrição está disponível nesta página.";
     case "VOTING":
       return "Votação aberta: os mensalistas confirmados escolhem a opção de times.";
     case "TIED":
@@ -35,7 +37,7 @@ export function DrawSection({
   const totalVotes = draw.options.reduce((sum, option) => sum + option.votes, 0);
 
   return (
-    <section className={`${darkCard} flex flex-col gap-4 p-4`}>
+    <section id="votacao-sorteio" className={`${darkCard} flex scroll-mt-24 flex-col gap-4 p-4`}>
       <div>
         <h3 className="text-lg font-semibold text-white">Sorteio dos times</h3>
         <p className="mt-1 text-sm text-white/65">{drawStatusText(draw)}</p>

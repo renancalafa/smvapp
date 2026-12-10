@@ -483,7 +483,7 @@ async function scenario(
   });
 
   const draw1 = await draws.generateDraw(adminViewer, session.id);
-  check("sorteio com panela gerado", draw1.status === "VOTING" || draw1.status === "DECIDED");
+  check("sorteio com panela gerado", draw1.status === "PRE_VOTING");
 
   const drawRow = await tx.draw.findFirstOrThrow({
     where: { gameSessionId: session.id, invalidatedAt: null },
@@ -511,6 +511,7 @@ async function scenario(
   // Invalidar e regenerar preserva panela aprovada
   await draws.invalidateDraw(adminViewer, session.id, {
     drawId: drawRow.id,
+    expectedDraftRevision: drawRow.revision,
     reason: "refazer com mesma panela",
     regenerate: false,
   });
@@ -518,7 +519,7 @@ async function scenario(
   check("invalidar draw não cancela panela", stillApproved.status === "FINALIZED");
 
   const draw2 = await draws.generateDraw(adminViewer, session.id);
-  check("regeneração ok", draw2.status === "VOTING" || draw2.status === "DECIDED");
+  check("regeneração ok", draw2.status === "PRE_VOTING");
   const drawRow2 = await tx.draw.findFirstOrThrow({
     where: { gameSessionId: session.id, invalidatedAt: null },
     include: {

@@ -233,10 +233,11 @@ async function main() {
     check("antes da votação: jogador volta para a espera", (await statusOf(p6)) === "WAITLISTED");
     const autoBeforeVoting = await autoPromotions();
 
-    // VOTING: gerar o sorteio abre a votação e trava a lista (regras 2 e 5).
+    // A geração trava o elenco antes da abertura explícita.
     const generated = await draws.generateDraw(adminViewer, sessionId);
     const first = await activeDraw();
-    check("gerar o sorteio abre a votação (VOTING)", generated.status === "VOTING" && first.status === "VOTING");
+    check("gerar o sorteio abre a pré-votação", generated.status === "PRE_VOTING" && first.status === "PRE_VOTING");
+    await draws.openDrawVoting(adminViewer, sessionId, first.id);
     await rejectPlayer("VOTING: participante não desiste", p2, "DECLINE");
     await rejectPlayer("VOTING: quem está na espera não sai da fila", p8, "DECLINE");
     await rejectPlayer("VOTING: quem não respondeu não confirma", p9, "CONFIRM");
@@ -346,7 +347,8 @@ async function main() {
     // Novo sorteio e refação imediata: a lista continua travada (regra 7).
     await draws.generateDraw(adminViewer, sessionId);
     const second = await activeDraw();
-    check("novo sorteio referencia o invalidado", second.status === "VOTING" && second.replacesDrawId === first.id);
+    check("novo sorteio referencia o invalidado", second.status === "PRE_VOTING" && second.replacesDrawId === first.id);
+    await draws.openDrawVoting(adminViewer, sessionId, second.id);
     await rejectPlayer("novo sorteio: lista travada de novo", p10, "DECLINE");
     const regenerated = await draws.invalidateDraw(adminViewer, sessionId, {
       drawId: second.id,
@@ -355,9 +357,10 @@ async function main() {
     });
     const third = await activeDraw();
     check(
-      "refação imediata abre outra votação",
-      regenerated.newStatus === "VOTING" && third.status === "VOTING" && third.replacesDrawId === second.id,
+      "refação imediata abre outra pré-votação",
+      regenerated.newStatus === "PRE_VOTING" && third.status === "PRE_VOTING" && third.replacesDrawId === second.id,
     );
+    await draws.openDrawVoting(adminViewer, sessionId, third.id);
     await rejectPlayer("refação imediata: lista continua travada", p10, "DECLINE");
     const invalidations = await tx.auditLog.findMany({
       where: { gameSessionId: sessionId, action: "DRAW_INVALIDATED" },

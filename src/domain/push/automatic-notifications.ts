@@ -5,6 +5,7 @@ export const AUTOMATIC_NOTIFICATIONS = [
   { type: "SESSION_CANCELLED", title: "Sessão cancelada", description: "Avisa os membros ativos quando uma sessão é cancelada." },
   { type: "MURAL_OPENED", title: "Mural aberto", description: "Avisa quem esteve presente quando o Mural das Lamentações abre." },
   { type: "EXTRAORDINARY_SESSION_CREATED", title: "Nova pelada extraordinária", description: "Notifica os jogadores quando uma nova pelada extraordinária é publicada." },
+  { type: "DRAW_VOTING_OPENED", title: "Abertura de votação do sorteio", description: "Notifica os mensalistas aptos a votar quando a votação dos times é iniciada." },
 ] as const;
 
 export type AutomaticNotificationType = (typeof AUTOMATIC_NOTIFICATIONS)[number]["type"];

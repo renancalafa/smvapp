@@ -20,6 +20,7 @@ export type TeamSummary = {
   color: string | null;
   initialQueuePosition: number | null;
   kind: "REGULAR" | "BIRTHDAY" | "ROTATION_POOL";
+  structuralVacancies?: number;
 };
 
 export type TeamRosterPlayer = {
@@ -99,7 +100,7 @@ export async function getLiveBoard(groupId: string, sessionId: string, now = new
       matchDurationSec: true,
       teams: {
         orderBy: { initialQueuePosition: "asc" },
-        select: { id: true, name: true, color: true, initialQueuePosition: true, kind: true },
+        select: { id: true, name: true, color: true, initialQueuePosition: true, kind: true, structuralVacancies: true },
       },
       matches: {
         select: { status: true, startedAt: true, pausedAt: true, pausedTotalMs: true },
@@ -129,6 +130,7 @@ export async function getLiveBoard(groupId: string, sessionId: string, now = new
       name: display.displayName,
       color: display.colorHex,
       initialQueuePosition: team.initialQueuePosition,
+      structuralVacancies: team.structuralVacancies,
       kind: team.kind,
     };
   });

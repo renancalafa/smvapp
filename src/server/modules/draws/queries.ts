@@ -2,6 +2,9 @@ import "server-only";
 import { sortDrawRosterPlayers } from "@/domain/draw/roster-order";
 import { resolveTeamDisplay } from "@/domain/team/colors";
 import { db } from "@/server/db";
+import { requireAdmin } from "@/server/auth/dal";
+import { eligibleDrawVoter } from "@/domain/draw/voting-eligibility";
+import type { Prisma } from "@/generated/prisma/client";
 
 // Leituras do sorteio. Força (balanceScore, strengthTotal, strengthSnapshot) e nomes de
 // votantes só saem daqui com `admin: true` (PROJECT.md, seção 30).
@@ -14,6 +17,7 @@ export type DrawTeamView = {
   color: string | null;
   kind: "REGULAR" | "BIRTHDAY" | "ROTATION_POOL";
   strengthTotal: number | null;
+  structuralVacancies?: number;
   players: DrawPlayerView[];
 };
 export type DrawOptionView = {
@@ -38,7 +42,8 @@ export type DrawBalanceDiagnosticsView = {
 export type DrawView = {
   id: string;
   sequence: number;
-  status: "VOTING" | "DECIDED" | "TIED" | "INVALIDATED";
+  status: "PRE_VOTING" | "VOTING" | "DECIDED" | "TIED" | "INVALIDATED";
+  revision?: number;
   decisionMethod: "VOTE" | "SINGLE_OPTION" | "ADMIN_RESOLUTION" | null;
   winningOptionId: string | null;
   optionDistance: number | null;
@@ -61,13 +66,14 @@ export type DrawView = {
 const memberName = (member: { nickname: string | null; user: { name: string } }) =>
   member.nickname ? `${member.user.name} (${member.nickname})` : member.user.name;
 
-async function loadDraws(where: { gameSessionId: string; invalidatedAt?: null | { not: null } }) {
+async function loadDraws(where: Prisma.DrawWhereInput) {
   return db.draw.findMany({
     where,
     orderBy: { sequence: "desc" },
     select: {
       id: true,
       sequence: true,
+      revision: true,
       status: true,
       decisionMethod: true,
       winningOptionId: true,
@@ -95,6 +101,7 @@ async function loadDraws(where: { gameSessionId: string; invalidatedAt?: null | 
               color: true,
               kind: true,
               strengthTotal: true,
+              structuralVacancies: true,
               players: {
                 select: {
                   memberId: true,
@@ -144,6 +151,7 @@ function toView(draw: DrawRow, eligible: Set<string>, admin: boolean, viewerMemb
           color: display.colorHex,
           kind: team.kind,
           strengthTotal: admin ? team.strengthTotal : null,
+          structuralVacancies: team.structuralVacancies,
           // Ordenação só de apresentação: snapshot da época (não a nota atual).
           players: sortDrawRosterPlayers(
             team.players.map((player) => ({
@@ -178,6 +186,7 @@ function toView(draw: DrawRow, eligible: Set<string>, admin: boolean, viewerMemb
   return {
     id: draw.id,
     sequence: draw.sequence,
+    revision: admin ? draw.revision : undefined,
     status: draw.status,
     decisionMethod: draw.decisionMethod,
     winningOptionId: draw.winningOptionId,
@@ -201,9 +210,7 @@ async function eligibleVoters(sessionId: string): Promise<Set<string>> {
   const rows = await db.sessionRegistration.findMany({
     where: {
       gameSessionId: sessionId,
-      status: "PARTICIPANT",
-      modalitySnapshot: "MONTHLY",
-      OR: [{ attendance: null }, { attendance: { not: "ABSENT" } }],
+      ...eligibleDrawVoter,
     },
     select: { memberId: true },
   });
@@ -212,8 +219,10 @@ async function eligibleVoters(sessionId: string): Promise<Set<string>> {
 
 /** Sorteio ativo da sessão (o groupId já foi validado por quem chama). */
 export async function getActiveDraw(sessionId: string, viewerMemberId: string, admin: boolean): Promise<DrawView | null> {
+  const groupId = admin ? (await requireAdmin()).group.id : undefined;
   const [draws, eligible] = await Promise.all([
-    loadDraws({ gameSessionId: sessionId, invalidatedAt: null }),
+    loadDraws({ gameSessionId: sessionId, invalidatedAt: null,
+      ...(groupId ? { gameSession: { groupId } } : { status: { not: "PRE_VOTING" } }) }),
     eligibleVoters(sessionId),
   ]);
   return draws[0] ? toView(draws[0], eligible, admin, viewerMemberId) : null;
@@ -222,16 +231,17 @@ export async function getActiveDraw(sessionId: string, viewerMemberId: string, a
 /** Só o estado do sorteio ativo, para o card do início. */
 export async function getActiveDrawStatus(sessionId: string) {
   const draw = await db.draw.findFirst({
-    where: { gameSessionId: sessionId, invalidatedAt: null },
+    where: { gameSessionId: sessionId, invalidatedAt: null, status: { not: "PRE_VOTING" } },
     select: { status: true },
   });
-  return draw?.status ?? null;
+  return draw?.status === "PRE_VOTING" ? null : draw?.status ?? null;
 }
 
 /** Sorteios invalidados, com opções e votos preservados (somente ADMIN). */
 export async function getDrawHistory(sessionId: string, viewerMemberId: string): Promise<DrawView[]> {
+  const { group } = await requireAdmin();
   const [draws, eligible] = await Promise.all([
-    loadDraws({ gameSessionId: sessionId, invalidatedAt: { not: null } }),
+    loadDraws({ gameSessionId: sessionId, gameSession: { groupId: group.id }, invalidatedAt: { not: null } }),
     eligibleVoters(sessionId),
   ]);
   return draws.map((draw) => toView(draw, eligible, true, viewerMemberId));
@@ -247,6 +257,7 @@ export async function getFormation(sessionId: string) {
         teamSize: true,
         maxPlayers: true,
         overflowMode: true,
+        officialIncompleteTeam: true,
         priorityClosedAt: true,
         priorityDeadlineAt: true,
         drawOptionsCount: true,

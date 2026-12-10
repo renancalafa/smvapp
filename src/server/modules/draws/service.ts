@@ -40,6 +40,8 @@ import type {
   Prisma,
 } from "@/generated/prisma/client";
 import { writeAuditLog } from "@/server/audit";
+import { currentOptionDistance } from "./pre-voting";
+import { eligibleDrawVoter } from "@/domain/draw/voting-eligibility";
 import type { Viewer } from "@/server/auth/dal";
 import { UserFacingError } from "@/server/errors";
 import {
@@ -75,7 +77,7 @@ async function assertDrawCommandsAllowed(tx: Tx, session: LockedSession, now: Da
 function findActiveDraw(tx: Tx, sessionId: string) {
   return tx.draw.findFirst({
     where: { gameSessionId: sessionId, invalidatedAt: null },
-    select: { id: true, status: true, sequence: true, winningOptionId: true, decisionMethod: true },
+    select: { id: true, status: true, sequence: true, revision: true, winningOptionId: true, decisionMethod: true },
   });
 }
 
@@ -144,9 +146,7 @@ async function eligibleVoterIds(tx: Tx, sessionId: string): Promise<Set<string>>
   const rows = await tx.sessionRegistration.findMany({
     where: {
       gameSessionId: sessionId,
-      status: "PARTICIPANT",
-      modalitySnapshot: "MONTHLY",
-      OR: [{ attendance: null }, { attendance: { not: "ABSENT" } }],
+      ...eligibleDrawVoter,
     },
     select: { memberId: true },
   });
@@ -158,7 +158,7 @@ async function createDrawLocked(
   session: LockedSession,
   now: Date,
   input: CreateDrawInput,
-): Promise<{ drawId: string; status: "VOTING" | "DECIDED" }> {
+): Promise<{ drawId: string; status: "PRE_VOTING" }> {
   const config = await tx.gameSession.findUniqueOrThrow({
     where: { id: session.id },
     select: { drawOptionsCount: true, drawMinOptionDifference: true },
@@ -184,6 +184,7 @@ async function createDrawLocked(
     participants: participants.length,
     teamSize: session.teamSize,
     overflowMode: session.overflowMode,
+    officialIncompleteTeam: session.officialIncompleteTeam,
   });
   if (!plan.ok) throw new UserFacingError(plan.error);
   const rotators = plan.rotatorsRequired > 0 ? participants.filter((registration) => registration.isRotating) : [];
@@ -218,7 +219,7 @@ async function createDrawLocked(
   if (birthday && remainingTeamCount < 1) {
     throw new UserFacingError("Formação incompatível com panela fixa.");
   }
-  if (birthday && remainingAllocated.length !== remainingTeamCount * session.teamSize) {
+  if (birthday && remainingAllocated.length !== ((remainingTeamCount - 1) * session.teamSize + (plan.incompleteSize ?? session.teamSize))) {
     throw new UserFacingError(
       `Após a panela, restam ${remainingAllocated.length} jogadores; esperados ${remainingTeamCount * session.teamSize}.`,
     );
@@ -323,6 +324,7 @@ async function createDrawLocked(
         players: v3Players,
         teamCount: remainingTeamCount,
         teamSize: session.teamSize,
+        incompleteSize: plan.incompleteSize,
         optionsCount: config.drawOptionsCount,
         minDifference: config.drawMinOptionDifference,
         rng: createRng(seed),
@@ -352,6 +354,7 @@ async function createDrawLocked(
         players: remainingAllocated.map(toV2Player),
         teamCount: remainingTeamCount,
         teamSize: session.teamSize,
+        incompleteSize: plan.incompleteSize,
         optionsCount: config.drawOptionsCount,
         minDifference: config.drawMinOptionDifference,
         rng: createRng(seed),
@@ -399,12 +402,11 @@ async function createDrawLocked(
     orderBy: { sequence: "desc" },
     select: { sequence: true },
   });
-  const single = options.length === 1;
   const draw = await tx.draw.create({
     data: {
       gameSessionId: session.id,
       sequence: (last?.sequence ?? 0) + 1,
-      status: "VOTING",
+      status: "PRE_VOTING",
       seed,
       algorithmVersion,
       balancingStrategy,
@@ -434,6 +436,7 @@ async function createDrawLocked(
                   color: identity.color,
                   kind: isBirthday ? ("BIRTHDAY" as const) : ("REGULAR" as const),
                   strengthTotal: total(team),
+                  structuralVacancies: plan.incompleteSize ? session.teamSize - team.length : 0,
                   players: { create: teamRows(team) },
                 };
               }),
@@ -453,8 +456,15 @@ async function createDrawLocked(
         })),
       },
     },
-    select: { id: true, sequence: true, options: { select: { id: true } } },
+    select: { id: true, sequence: true, options: {
+      select: { id: true, teams: { select: { id: true, players: { select: { memberId: true } } } } },
+    } },
   });
+  for (const { id, teams } of draw.options) {
+    const originalComposition = Object.fromEntries(teams.flatMap((team) =>
+      team.players.map(({ memberId }) => [memberId, team.id])));
+    await tx.drawOption.update({ where: { id }, data: { originalComposition } });
+  }
 
   await writeAuditLog(tx, {
     groupId: session.groupId,
@@ -479,16 +489,7 @@ async function createDrawLocked(
     },
   });
 
-  if (single) {
-    await decideLocked(tx, session, now, {
-      drawId: draw.id,
-      optionId: draw.options[0]!.id,
-      method: "SINGLE_OPTION",
-      actorUserId: input.actorUserId,
-    });
-    return { drawId: draw.id, status: "DECIDED" };
-  }
-  return { drawId: draw.id, status: "VOTING" };
+  return { drawId: draw.id, status: "PRE_VOTING" };
 }
 
 /**
@@ -528,7 +529,7 @@ async function decideLocked(
   const teams = await tx.drawTeam.findMany({
     where: { drawOptionId: input.optionId },
     orderBy: { position: "asc" },
-    select: { id: true, position: true, name: true, color: true, kind: true, players: { select: { memberId: true } } },
+    select: { id: true, position: true, name: true, color: true, kind: true, structuralVacancies: true, players: { select: { memberId: true } } },
   });
   let skipped = 0;
   for (const team of teams) {
@@ -543,6 +544,7 @@ async function decideLocked(
         name: team.name,
         color: team.color,
         // REGULAR e BIRTHDAY entram na rotação Rei da Mesa; ROTATION_POOL fica de fora.
+        structuralVacancies: team.structuralVacancies,
         initialQueuePosition: team.kind === "ROTATION_POOL" ? null : team.position,
         players: { create: members.map((memberId) => ({ memberId })) },
       },
@@ -624,6 +626,9 @@ export async function setRotating(
   await withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
     await assertListChangesAllowed(tx, session, now);
     await assertNoActiveDraw(tx, session.id);
+    if (session.officialIncompleteTeam) {
+      throw new UserFacingError("O sorteio escolhe os jogadores fixos e os empréstimos são definidos na escalação.");
+    }
     if (session.overflowMode !== "FLEXIBLE_ROTATION") {
       throw new UserFacingError("Rotativos só existem na formação com rotativos.");
     }
@@ -660,7 +665,8 @@ export async function generateDraw(
   viewer: Viewer,
   sessionId: string,
   input: { balancingStrategy?: BalanceV3Strategy | null } = {},
-): Promise<{ status: "VOTING" | "DECIDED" }> {
+): Promise<{ status: "PRE_VOTING" }> {
+  if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
   return withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
     await assertDrawCommandsAllowed(tx, session, now);
     if (await findActiveDraw(tx, session.id)) {
@@ -678,6 +684,61 @@ export async function generateDraw(
       balancingStrategy: input.balancingStrategy ?? null,
     });
     return { status: result.status };
+  });
+}
+
+export async function openDrawVoting(
+  viewer: Viewer, sessionId: string, drawId: string, overrideRevision?: number,
+): Promise<void> {
+  if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
+  await withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
+    await assertDrawCommandsAllowed(tx, session, now);
+    const draw = await tx.draw.findFirst({
+      where: { id: drawId, gameSessionId: session.id, invalidatedAt: null, status: "PRE_VOTING" },
+      select: { revision: true, minOptionDifference: true, options: {
+        select: { id: true, teams: { select: { players: { select: { memberId: true } } } } },
+      } },
+    });
+    if (!draw) throw new UserFacingError("Este sorteio não está em pré-votação.");
+    const participants = new Set((await loadParticipants(tx, session.id)).map(({ memberId }) => memberId));
+    if (draw.options.length === 0 || draw.options.some(({ teams }) => {
+      const members = teams.flatMap(({ players }) => players.map(({ memberId }) => memberId));
+      return members.length !== participants.size || members.some((memberId) => !participants.has(memberId));
+    })) throw new UserFacingError("O elenco do sorteio não corresponde à lista atual. Invalide o sorteio antes de continuar.");
+    const distance = await currentOptionDistance(tx, drawId);
+    if (distance === 0) throw new UserFacingError("As opções têm a mesma composição. Altere um time antes de iniciar.");
+    const override = distance !== null && distance < draw.minOptionDifference;
+    if (override && overrideRevision !== draw.revision) {
+      throw new UserFacingError("Confirme a diferença reduzida para a composição atual.");
+    }
+    await tx.draw.update({ where: { id: drawId }, data: { status: "VOTING", optionDistance: distance, revision: { increment: 1 } } });
+    const singleOption = draw.options.length === 1;
+    await writeAuditLog(tx, {
+      groupId: session.groupId, actorUserId: viewer.user.id, entityId: drawId,
+      action: singleOption ? "DRAW_SINGLE_OPTION_CONFIRMED" : "DRAW_VOTING_OPENED", entityType: "Draw", gameSessionId: sessionId,
+      before: { status: "PRE_VOTING", revision: draw.revision },
+      after: { status: singleOption ? "DECIDED" : "VOTING", distance, minimum: draw.minOptionDifference, override },
+    });
+    if (singleOption) {
+      await decideLocked(tx, session, now, {
+        drawId, optionId: draw.options[0].id, method: "SINGLE_OPTION", actorUserId: viewer.user.id,
+      });
+    } else {
+      const voters = await tx.sessionRegistration.findMany({
+        where: { ...eligibleDrawVoter, gameSessionId: sessionId },
+        select: { member: { select: { userId: true } } },
+      });
+      await tx.notification.createMany({
+        data: voters.map(({ member }) => ({
+          groupId: session.groupId, recipientUserId: member.userId, type: "DRAW_VOTING_OPENED",
+          title: "Votação aberta!",
+          body: "As opções de times estão disponíveis. Vote na sua preferida!",
+          data: { url: `/sessions/${sessionId}#votacao-sorteio`, gameSessionId: sessionId, drawId },
+          dedupeKey: `DRAW_VOTING_OPENED:${drawId}:${member.userId}`,
+        })),
+        skipDuplicates: true,
+      });
+    }
   });
 }
 
@@ -803,13 +864,19 @@ export async function invalidateDraw(
     drawId: string;
     reason: string;
     regenerate: boolean;
+    expectedDraftRevision?: number;
     balancingStrategy?: BalanceV3Strategy | null;
   },
-): Promise<{ newStatus: "VOTING" | "DECIDED" | null }> {
+): Promise<{ newStatus: "PRE_VOTING" | null }> {
+  if (viewer.member.role !== "ADMIN") throw new UserFacingError("Acesso restrito a administradores.");
   return withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
     await assertDrawCommandsAllowed(tx, session, now);
     const draw = await findActiveDraw(tx, session.id);
     if (!draw || draw.id !== input.drawId) throw new UserFacingError("Este sorteio não está mais ativo. Atualize a página.");
+    if ((draw.status === "PRE_VOTING" || input.expectedDraftRevision !== undefined) &&
+        (draw.status !== "PRE_VOTING" || draw.revision !== input.expectedDraftRevision)) {
+      throw new UserFacingError("O sorteio mudou. Atualize a página antes de refazer.");
+    }
 
     const sessionTeams = await tx.sessionTeam.findMany({
       where: { gameSessionId: session.id },
@@ -852,6 +919,7 @@ export async function invalidateDraw(
       before: {
         status: draw.status,
         sequence: draw.sequence,
+        revision: draw.revision,
         winningOptionId: draw.winningOptionId,
         decisionMethod: draw.decisionMethod,
         sessionTeams: sessionTeams.map((team) => ({
@@ -867,7 +935,7 @@ export async function invalidateDraw(
     });
     // Sem sorteio ativo, a fila volta a promover sozinha (seção 11); com `regenerate`, o
     // novo sorteio já inclui quem foi promovido e volta a travar a lista.
-    await rebalanceLockedSession(tx, session, now);
+    if (draw.status !== "PRE_VOTING" || !input.regenerate) await rebalanceLockedSession(tx, session, now);
 
     if (!input.regenerate) return { newStatus: null };
     const created = await createDrawLocked(tx, session, now, {

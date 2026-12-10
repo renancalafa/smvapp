@@ -246,7 +246,6 @@ async function scenario(
   const players = await tx.groupMember.findMany({
     where: { groupId: group.id, role: "PLAYER", status: "ACTIVE" },
     orderBy: { user: { username: "asc" } },
-    take: 8,
     select: {
       id: true,
       role: true,

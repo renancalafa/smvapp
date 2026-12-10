@@ -17,10 +17,12 @@ import {
 } from "@/server/modules/finance/daily-charges";
 import { openMuralForFinishedSession } from "@/server/modules/mural/open";
 import { getSessionFinishBlock } from "./finish-eligibility";
+import { releaseBorrowing } from "@/server/modules/matches/replacements";
 import {
   advanceLockedSession,
   allocationPhase,
   assertListChangesAllowed,
+  assertDraftRosterUnlocked,
   effectiveCapacity,
   ATTENDANCE_LOCKED_MESSAGE,
   drawVotingStarted,
@@ -270,6 +272,7 @@ export async function respondToSession(
 
     if (existing && QUEUED.includes(existing.status)) {
       const wasParticipant = existing.status === "PARTICIPANT";
+      if (wasParticipant) await assertDraftRosterUnlocked(tx, session.id);
       await tx.sessionRegistration.update({
         where: { id: existing.id },
         data: {
@@ -370,6 +373,7 @@ export async function adminConfirmBatchOnBehalf(
 
   return withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
     await assertListChangesAllowed(tx, session, now);
+    await assertDraftRosterUnlocked(tx, session.id);
     const votingStarted = await drawVotingStarted(tx, session.id);
     if (now < session.registrationOpensAt) {
       throw new UserFacingError("A lista desta sessão ainda não abriu.");
@@ -443,6 +447,7 @@ async function removeLocked(
     throw new UserFacingError("Só participantes ou jogadores na lista de espera podem ser removidos.");
   }
   const wasParticipant = registration.status === "PARTICIPANT";
+  if (wasParticipant) await assertDraftRosterUnlocked(tx, session.id);
   await tx.sessionRegistration.update({
     where: { id: registration.id },
     data: {
@@ -503,6 +508,7 @@ export async function adminIncludeMember(
 ): Promise<void> {
   await withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
     await assertListChangesAllowed(tx, session, now);
+    await assertDraftRosterUnlocked(tx, session.id);
     const member = await loadActiveMember(tx, viewer.group.id, input.memberId);
     const existing = await tx.sessionRegistration.findUnique({
       where: { gameSessionId_memberId: { gameSessionId: session.id, memberId: member.id } },
@@ -592,6 +598,7 @@ export async function adminPromoteRegistration(
 ): Promise<void> {
   await withLockedSession(viewer.group.id, sessionId, async (tx, session, now) => {
     await assertListChangesAllowed(tx, session, now);
+    await assertDraftRosterUnlocked(tx, session.id);
     const registration = await tx.sessionRegistration.findFirst({
       where: { id: registrationId, gameSessionId: session.id },
       select: {
@@ -749,6 +756,12 @@ export async function endGameSession(viewer: Viewer, sessionId: string): Promise
       await tx.match.delete({ where: { id: match.id } });
     }
 
+    if (session.officialIncompleteTeam) {
+      const lastMatch = await tx.match.findFirst({
+        where: { gameSessionId: session.id, status: "FINISHED" }, orderBy: { sequence: "desc" }, select: { id: true },
+      });
+      if (lastMatch) await releaseBorrowing(tx, lastMatch.id, now, "SESSION_FINISHED");
+    }
     const previousStatus = session.status;
     await tx.gameSession.update({
       where: { id: session.id },

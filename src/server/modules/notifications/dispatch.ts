@@ -1,4 +1,5 @@
 import "server-only";
+import { eligibleDrawVoter } from "@/domain/draw/voting-eligibility";
 import { buildPushPayload, isAllowedPushEndpoint, isExpiredSubscriptionStatus } from "@/domain/push/subscription";
 import { AUTOMATIC_NOTIFICATIONS, isAutomaticNotificationType } from "@/domain/push/automatic-notifications";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
@@ -18,7 +19,7 @@ export const DISPATCH_CLAIM_LEASE_MS = 30_000;
 export const DISPATCH_SCAN_LIMIT = 40;
 const LAST_ERROR_MAX = 500;
 const CANCELLABLE_SESSION_NOTICES = ["LIST_OPENED", "WAITLIST_PROMOTED", "PRIORITY_REMINDER", "EXTRAORDINARY_SESSION_CREATED"] as const;
-const SESSION_NOTICES = [...CANCELLABLE_SESSION_NOTICES, "SESSION_CANCELLED", "MURAL_OPENED"];
+const SESSION_NOTICES = [...CANCELLABLE_SESSION_NOTICES, "SESSION_CANCELLED", "MURAL_OPENED", "DRAW_VOTING_OPENED"];
 export const SMOKE_DEDUPE_PREFIX = "SMOKE_DISPATCH:";
 const MAX_NOTIFICATION_AGE_MS = 24 * 60 * 60 * 1000;
 const BACKOFF_BASE_MS = 30_000;
@@ -106,6 +107,18 @@ async function sessionNoticeIsCurrent(client: DispatchClient, item: Pick<WorkIte
   if (!id) return false;
   const where: Prisma.GameSessionWhereInput = { id, groupId: item.groupId };
   switch (item.type) {
+    case "DRAW_VOTING_OPENED": {
+      const drawId = item.data && typeof item.data === "object" && !Array.isArray(item.data) ? item.data.drawId : null;
+      if (typeof drawId !== "string" || !isUuid(drawId)) return false;
+      where.status = { notIn: ["CANCELLED", "FINISHED"] };
+      where.endsAt = { gt: now };
+      where.draws = { some: { id: drawId, status: "VOTING", invalidatedAt: null } };
+      where.registrations = { some: {
+        ...eligibleDrawVoter,
+        member: { ...eligibleDrawVoter.member, userId: item.recipientUserId },
+      } };
+      break;
+    }
     case "SESSION_CANCELLED":
       where.status = "CANCELLED";
       break;

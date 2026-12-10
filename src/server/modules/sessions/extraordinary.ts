@@ -136,6 +136,7 @@ export async function createExtraordinarySession(
           teamSize: settings.teamSize,
           matchDurationSec: settings.matchDurationSec,
           drawOptionsCount: settings.drawOptionsCount,
+            officialIncompleteTeam: true,
           drawMinOptionDifference: settings.drawMinOptionDifference,
           dailyFeeCents: settings.dailyFeeCents,
           venueName: input.venueName,

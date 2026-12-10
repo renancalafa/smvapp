@@ -174,7 +174,6 @@ async function scenario(
   const players = await tx.groupMember.findMany({
     where: { groupId: group.id, role: "PLAYER", status: "ACTIVE" },
     orderBy: { user: { username: "asc" } },
-    take: 4,
     select: {
       id: true,
       role: true,
@@ -185,8 +184,9 @@ async function scenario(
   });
   if (players.length < 3) throw new SetupError("Precisa de 3 PLAYER ativos (npm run seed:test-players).");
 
-  const monthly = players.find((player) => player.modality === "MONTHLY") ?? players[0]!;
-  const daily = players.find((player) => player.modality === "DAILY") ?? players[1]!;
+  const monthly = players.find((player) => player.modality === "MONTHLY");
+  const daily = players.find((player) => player.modality === "DAILY");
+  if (!monthly || !daily) throw new SetupError("Precisa de um mensalista e um diarista ativos.");
   const adminViewer = viewerOf(group, admin);
   const playerViewer = viewerOf(group, players[0]!);
   const monthlyViewer = viewerOf(group, monthly);
@@ -464,10 +464,11 @@ async function scenario(
     "terminado",
   );
 
-  // Thursday automatic settings preserved
+  const automaticSettings = await tx.groupSettings.findUniqueOrThrow({ where: { groupId: group.id } });
   check(
-    "GroupSettings quinta 15:00 intacto",
-    group.settings.sessionWeekday === "THURSDAY" && group.settings.priorityDeadlineMinute === 15 * 60,
+    "configuração da sessão automática intacta",
+    automaticSettings.sessionWeekday === group.settings.sessionWeekday &&
+      automaticSettings.priorityDeadlineMinute === group.settings.priorityDeadlineMinute,
   );
   const autoBefore = await tx.gameSession.count({
     where: { groupId: group.id, origin: "AUTOMATIC" },

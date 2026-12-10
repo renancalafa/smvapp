@@ -31,6 +31,7 @@ import {
 import {
   finishMatchAction,
   kickoffMatchWithTeamsAction,
+  previewBorrowingAction,
   pauseMatchAction,
   resumeMatchAction,
   substituteMatchPlayerAction,
@@ -168,6 +169,8 @@ function PreKickoffAdmin({
   const [selectedPlayer, setSelectedPlayer] = useState<ScoreboardPlayer | null>(null);
   const [edits, setEdits] = useState<ReplacementEdit[]>([]);
   const [state, action, pending] = useActionState(kickoffMatchWithTeamsAction, undefined);
+  const [borrowPreview, setBorrowPreview] = useState<Awaited<ReturnType<typeof previewBorrowingAction>>>(null);
+  const [borrowError, setBorrowError] = useState(false);
   const operationId = useOperationId(state);
 
   useEffect(() => {
@@ -212,6 +215,9 @@ function PreKickoffAdmin({
     return edit ? edit.inMemberId : carried.find((row) => row.outMemberId === memberId)?.inMemberId ?? null;
   }
   const selectedReplacement = selectedPlayer ? replacementFor(selectedPlayer.memberId) : null;
+  const structuralVacancies = teamAMeta?.structuralVacancies || teamBMeta?.structuralVacancies || 0;
+  const reserved = new Set(players.map((slot) => replacementFor(slot.memberId)));
+  const restingPlayers = available.filter((player) => player.homeTeamId && !matchup.includes(player.homeTeamId) && !reserved.has(player.memberId));
   const replacementCandidates = available.filter((player) =>
     (!player.homeTeamId || !matchup.includes(player.homeTeamId)) &&
     !players.some((slot) => slot.memberId !== selectedPlayer?.memberId && replacementFor(slot.memberId) === player.memberId),
@@ -264,6 +270,37 @@ function PreKickoffAdmin({
           <input type="hidden" name="teamAId" value={teamAId} />
           <input type="hidden" name="teamBId" value={teamBId} />
           <input type="hidden" name="operationId" value={operationId} />
+          {structuralVacancies > 0 && (
+            <fieldset key={matchup.join(":")} className="grid min-w-0 gap-2">
+              <legend>Vagas para empréstimo: {structuralVacancies}</legend>
+              {restingPlayers.length < structuralVacancies && <p role="alert">Não há jogadores elegíveis suficientes nos times que estão descansando.</p>}
+              {Array.from({ length: structuralVacancies }, (_, slot) => (
+                <label key={slot} className="grid min-w-0 gap-1">
+                  Empréstimo {slot + 1}
+                  <select name="borrowerId" className="w-full min-w-0 rounded bg-black/70 p-2">
+                    <option value="">Seleção automática</option>
+                    {restingPlayers.map((player) => <option key={player.memberId} value={player.memberId}>
+                      {playerOptionLabel(player)} ? {player.homeTeamName}
+                    </option>)}
+                  </select>
+                </label>
+              ))}
+              <button type="button" onClick={(event) => {
+                const form = event.currentTarget.form;
+                if (!form) return;
+                setBorrowPreview(null);
+                setBorrowError(false);
+                void previewBorrowingAction(new FormData(form)).then(setBorrowPreview, () => setBorrowError(true));
+              }}>Prévia dos empréstimos</button>
+              {borrowError && <p role="alert">Não foi possível calcular os empréstimos. Confira as seleções.</p>}
+              {borrowPreview?.borrowing.filter((loan) => matchup.includes(loan.receivingTeamId)).map((loan) => {
+                const player = available.find(({ memberId }) => memberId === loan.memberId);
+                return player && <p key={loan.memberId}>Emprestado: {playerOptionLabel(player)} · {player.homeTeamName}</p>;
+              })}
+              {borrowPreview?.balance && <p>Força estimada: {borrowPreview.balance.join(" × ")}</p>}
+              {Boolean(borrowPreview?.unfilled) && <p role="alert">Vagas sem jogador elegível: {borrowPreview?.unfilled}</p>}
+            </fieldset>
+          )}
           {edits.map((edit) => (
             <input key={edit.outMemberId} type="hidden" name="replacement"
               value={`${edit.teamId}:${edit.outMemberId}:${edit.inMemberId ?? ""}`} />
@@ -460,6 +497,14 @@ function CurrentMatchAdmin({
               : undefined
           }
         />
+        {match.players.filter((player) => !player.leftAt).flatMap((player) => {
+          const official = board.participants.find(({ memberId }) => memberId === player.memberId);
+          return official?.homeTeamId && official.homeTeamId !== player.teamId
+            ? [<p key={player.memberId} className={darkMutedXs}>
+                Emprestado: {playerOptionLabel(player)} · time de origem: {official.homeTeamName}
+              </p>]
+            : [];
+        })}
         <MatchTimer
           remainingMs={match.remainingMs}
           serverNow={match.serverNow}

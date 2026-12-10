@@ -6,7 +6,41 @@ import { formText } from "@/server/auth/validation";
 import { UserFacingError } from "@/server/errors";
 import { isUuid } from "@/server/modules/members/validation";
 import { isBalanceV3Strategy, type BalanceV3Strategy } from "@/domain/draw/balance-v3";
-import { castVote, closeVoting, generateDraw, invalidateDraw, resolveTie, setOverflowMode, setRotating } from "./service";
+import { castVote, closeVoting, generateDraw, invalidateDraw, openDrawVoting, resolveTie, setOverflowMode, setRotating } from "./service";
+import { editDraft } from "./pre-voting";
+
+export async function editDraftAction(sessionId: string, formData: FormData): Promise<DrawActionState> {
+  const viewer = await requireAdminAction();
+  const drawId = formText(formData, "drawId");
+  const optionId = formText(formData, "optionId");
+  const operationId = formText(formData, "operationId");
+  const revision = Number(formText(formData, "revision"));
+  const kind = formText(formData, "kind");
+  const first = formText(formData, "first") || undefined;
+  const second = formText(formData, "second") || undefined;
+  if (![sessionId, drawId, optionId, operationId].every(isUuid) || !Number.isSafeInteger(revision) || revision < 0 ||
+      (kind !== "swap" && kind !== "undo" && kind !== "restore") ||
+      (kind === "swap" && (!first || !second || !isUuid(first) || !isUuid(second)))) return INVALID;
+  try {
+    await editDraft(viewer, sessionId, { drawId, optionId, operationId, revision, kind, first, second });
+    refresh();
+    return { status: "done", message: "Composição salva." };
+  } catch (error) {
+    return failure("editDraftAction", error);
+  }
+}
+
+export async function openDrawVotingAction(sessionId: string, drawId: string, overrideRevision?: number): Promise<DrawActionState> {
+  const viewer = await requireAdminAction();
+  if (!isUuid(sessionId) || !isUuid(drawId)) return INVALID;
+  try {
+    await openDrawVoting(viewer, sessionId, drawId, overrideRevision);
+    refresh();
+    return { status: "done", message: "Sorteio confirmado." };
+  } catch (error) {
+    return failure("openDrawVotingAction", error);
+  }
+}
 
 export type DrawActionState = { status: "error"; error: string } | { status: "done"; message: string } | undefined;
 
@@ -58,11 +92,11 @@ export async function generateDrawAction(_previous: DrawActionState, formData: F
     return { status: "error", error: "Estratégia de equilíbrio inválida." };
   }
   try {
-    const result = await generateDraw(viewer, sessionId, { balancingStrategy });
+    await generateDraw(viewer, sessionId, { balancingStrategy });
     refresh();
     return {
       status: "done",
-      message: result.status === "DECIDED" ? "Sorteio gerado e oficializado (opção única)." : "Sorteio gerado. Votação aberta.",
+      message: "Sorteio gerado. Revise os times antes de iniciar a votação.",
     };
   } catch (error) {
     return failure("generateDrawAction", error);
@@ -110,6 +144,7 @@ export async function invalidateDrawAction(_previous: DrawActionState, formData:
   const drawId = formText(formData, "drawId");
   const reason = readReason(formData);
   const regenerate = formText(formData, "regenerate") === "on";
+  const draftRevision = formText(formData, "draftRevision");
   const balancingStrategy = readBalancingStrategy(formData);
   const rawStrategy = formText(formData, "balancingStrategy").trim();
   if (rawStrategy && !balancingStrategy) {
@@ -122,6 +157,7 @@ export async function invalidateDrawAction(_previous: DrawActionState, formData:
       drawId,
       reason,
       regenerate,
+      expectedDraftRevision: draftRevision === "" ? undefined : Number(draftRevision),
       balancingStrategy,
     });
     refresh();

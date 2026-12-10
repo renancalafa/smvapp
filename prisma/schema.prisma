@@ -130,6 +130,7 @@ enum BirthdayDraftStatus {
 }
 
 enum DrawStatus {
+  PRE_VOTING
   VOTING
   DECIDED
   TIED
@@ -310,6 +311,7 @@ enum NotificationType {
   PRIORITY_REMINDER
   MURAL_OPENED
   EXTRAORDINARY_SESSION_CREATED
+  DRAW_VOTING_OPENED
 }
 
 enum MuralReactionKind {
@@ -403,6 +405,8 @@ model User {
   ratingProposalsFinalDecided    RatingChangeProposal[] @relation("RatingProposalFinalDecidedBy")
   memberRatingHistoryActed       MemberRatingHistory[]  @relation("MemberRatingHistoryActor")
   muralPostsDeleted              MuralPost[]            @relation("MuralPostDeletedBy")
+  matchBorrowingOperations MatchBorrowing[]
+
 }
 
 /// Sessão de login própria, referenciada por cookie HttpOnly (Secure em produção).
@@ -592,6 +596,8 @@ model GroupMember {
   muralPostTargets          MuralPostTarget[]
   muralReactions            MuralReaction[]
 
+  matchBorrowings MatchBorrowing[]
+
   @@unique([groupId, userId])
   @@index([groupId, status, modality])
 }
@@ -650,6 +656,7 @@ model GameSession {
   venueName               String?
 
   // 16 a 19 participantes após o deadline
+  officialIncompleteTeam  Boolean @default(false)
   overflowMode            OverflowMode?
   overflowDecidedAt       DateTime?     @db.Timestamptz(3)
   overflowDecidedByUserId String?       @db.Uuid
@@ -693,6 +700,8 @@ model GameSession {
 
   /// PARCIAL: impede o job de recriar uma sessão automática, inclusive se cancelada.
   /// Consultar com { groupId, scheduledFor, origin: "AUTOMATIC" }.
+  matchBorrowings MatchBorrowing[]
+
   @@unique([groupId, scheduledFor], map: "GameSession_automatic_slot_key", where: { origin: "AUTOMATIC" })
   @@index([groupId, startsAt])
   @@index([groupId, priorityReminderAt])
@@ -923,6 +932,7 @@ model Draw {
   id                   String              @id @default(uuid(7)) @db.Uuid
   gameSessionId        String              @db.Uuid
   sequence             Int
+  revision             Int                 @default(0)
   status               DrawStatus          @default(VOTING)
   decisionMethod       DrawDecisionMethod?
   winningOptionId      String?             @db.Uuid
@@ -977,6 +987,7 @@ model DrawOption {
   balanceScore Float
   /// Métricas multi-eixo da opção (balance-v3). Null em draws v2.
   balanceMetrics Json?
+  originalComposition Json?
 
   draw     Draw       @relation("DrawOptions", fields: [drawId], references: [id])
   winnerOf Draw?      @relation("DrawWinningOption")
@@ -999,6 +1010,7 @@ model DrawTeam {
   kind          TeamKind
   /// Somente ADMIN.
   strengthTotal Float
+  structuralVacancies Int @default(0)
 
   drawOption   DrawOption       @relation(fields: [drawOptionId], references: [id])
   players      DrawTeamPlayer[]
@@ -1089,6 +1101,7 @@ model SessionTeam {
   color                String?
   /// Ordem inicial no Rei da Mesa; nula para ROTATION_POOL.
   initialQueuePosition Int?
+  structuralVacancies  Int @default(0)
   createdAt            DateTime          @default(now()) @db.Timestamptz(3)
 
   gameSession    GameSession         @relation(fields: [gameSessionId], references: [id])
@@ -1100,6 +1113,9 @@ model SessionTeam {
   matchPlayers        MatchPlayer[]
   matchEvents         MatchEvent[]
   matchSubstitutions  MatchSubstitution[]
+
+  borrowedOut MatchBorrowing[] @relation("BorrowingHome")
+  borrowedIn MatchBorrowing[] @relation("BorrowingReceiving")
 
   @@unique([gameSessionId, initialQueuePosition])
   /// Alvo das FKs compostas de SessionTeamPlayer e Match.
@@ -1161,6 +1177,8 @@ model Match {
   events         MatchEvent[]
   substitutions  MatchSubstitution[]
 
+  borrowingHistory MatchBorrowing[]
+
   @@unique([gameSessionId, sequence])
   /// PARCIAL: no máximo uma partida em andamento por sessão.
   /// Consultar com { gameSessionId, status: "IN_PROGRESS" }.
@@ -1210,6 +1228,29 @@ model MatchPlayer {
 }
 
 /// Histórico append-only de substituições (inclui reentradas). Não altera PJ.
+model MatchBorrowing {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  gameSessionId   String   @db.Uuid
+  matchId         String   @db.Uuid
+  memberId        String   @db.Uuid
+  homeTeamId      String   @db.Uuid
+  receivingTeamId String   @db.Uuid
+  operatorId      String?  @db.Uuid
+  action          String
+  releaseReason   String?
+  occurredAt      DateTime @db.Timestamptz(3)
+
+  gameSession GameSession @relation(fields: [gameSessionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  match Match @relation(fields: [matchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  member GroupMember @relation(fields: [memberId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  homeTeam SessionTeam @relation("BorrowingHome", fields: [homeTeamId, gameSessionId], references: [id, gameSessionId], onDelete: NoAction, onUpdate: NoAction)
+  receivingTeam SessionTeam @relation("BorrowingReceiving", fields: [receivingTeamId, gameSessionId], references: [id, gameSessionId], onDelete: NoAction, onUpdate: NoAction)
+  operator User? @relation(fields: [operatorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([gameSessionId, memberId])
+  @@index([matchId])
+}
+
 model MatchSubstitution {
   id              String   @id @default(uuid(7)) @db.Uuid
   matchId         String   @db.Uuid

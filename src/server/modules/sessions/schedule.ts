@@ -86,6 +86,7 @@ export async function ensureUpcomingSessions(groupId: string, now = new Date()):
             teamSize: settings.teamSize,
             matchDurationSec: settings.matchDurationSec,
             drawOptionsCount: settings.drawOptionsCount,
+            officialIncompleteTeam: true,
             drawMinOptionDifference: settings.drawMinOptionDifference,
             dailyFeeCents: settings.dailyFeeCents,
             venueName: settings.venueName,

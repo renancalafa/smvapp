@@ -711,8 +711,9 @@ async function scenario(
   const { sendTestPush } = await import("../src/server/modules/notifications/push");
   const type = "PRIORITY_REMINDER" as const;
   const before = await getNotificationPushSettings();
-  check("seis tipos implementados na configuração global",
-    before.length === 6 && before.some((setting) => setting.type === "EXTRAORDINARY_SESSION_CREATED" && setting.enabled));
+  check("sete tipos implementados na configuração global",
+    before.length === 7 && before.some((setting) => setting.type === "EXTRAORDINARY_SESSION_CREATED" && setting.enabled) &&
+    before.some((setting) => setting.type === "DRAW_VOTING_OPENED" && setting.enabled));
   const rejected = await updateNotificationPushSetting(viewer, type, false).then(() => false, () => true);
   check("jogador não pode alterar configuração global", rejected);
 

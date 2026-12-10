@@ -1,0 +1,1 @@
+ALTER TYPE "NotificationType" ADD VALUE 'DRAW_VOTING_OPENED';

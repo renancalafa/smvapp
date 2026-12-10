@@ -13,6 +13,7 @@ import {
   finishMatch,
   kickoffMatchWithTeams,
   pauseMatch,
+  previewBorrowing,
   recordMatchEvent,
   resumeMatch,
   setPenaltyWinner,
@@ -51,6 +52,13 @@ function readVersion(formData: FormData): number | null {
   return Number(raw);
 }
 
+function readBorrowerIds(formData: FormData): string[] {
+  return formData.getAll("borrowerId").filter((value) => value !== "").map((value) => {
+    if (typeof value !== "string" || !isUuid(value)) throw new UserFacingError("Empréstimo inválido.");
+    return value;
+  });
+}
+
 function readReplacementEdits(formData: FormData): ReplacementEdit[] {
   return formData.getAll("replacement").map((value) => {
     const [teamId, outMemberId, incoming, extra] = typeof value === "string" ? value.split(":") : [];
@@ -60,6 +68,15 @@ function readReplacementEdits(formData: FormData): ReplacementEdit[] {
     }
     return { teamId, outMemberId, inMemberId: incoming || null };
   });
+}
+
+export async function previewBorrowingAction(formData: FormData) {
+  const sessionId = formText(formData, "sessionId");
+  const teamAId = formText(formData, "teamAId");
+  const teamBId = formText(formData, "teamBId");
+  if (![sessionId, teamAId, teamBId].every(isUuid)) return null;
+  const viewer = await requireMatchOperatorAction(sessionId);
+  return previewBorrowing(viewer, sessionId, teamAId, teamBId, readReplacementEdits(formData), readBorrowerIds(formData));
 }
 
 export async function confirmMatchTeamsAction(
@@ -114,6 +131,7 @@ export async function startMatchClockAction(
       matchId,
       expectedVersion,
       replacements: readReplacementEdits(formData),
+      borrowerIds: readBorrowerIds(formData),
       operationId: readOperationId(formData),
     });
     refresh();
@@ -152,6 +170,7 @@ export async function kickoffMatchWithTeamsAction(
   try {
     const match = await kickoffMatchWithTeams(viewer, sessionId, {
       replacements: readReplacementEdits(formData),
+      borrowerIds: readBorrowerIds(formData),
       operationId: readOperationId(formData),
       expectedSequence,
       teamAId,

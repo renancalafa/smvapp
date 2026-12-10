@@ -34,6 +34,7 @@ export const LOCKED_SESSION_SELECT = {
   teamSize: true,
   matchDurationSec: true,
   overflowMode: true,
+  officialIncompleteTeam: true,
   openedAt: true,
   priorityClosedAt: true,
   startedAt: true,
@@ -91,6 +92,13 @@ export async function drawVotingStarted(tx: Tx, sessionId: string): Promise<bool
   return active > 0;
 }
 
+export async function drawInPreVoting(tx: Tx, sessionId: string): Promise<boolean> {
+  return Boolean(await tx.draw.findFirst({
+    where: { gameSessionId: sessionId, invalidatedAt: null, status: "PRE_VOTING" },
+    select: { id: true },
+  }));
+}
+
 /**
  * Exceção do sorteio antecipado: com a votação iniciada, um mensalista ainda pode confirmar
  * até o prazo dos mensalistas, mas só entra na lista de espera (rebalanceLockedSession não
@@ -105,6 +113,12 @@ export function monthlyMayJoinWaitlistDuringVoting(
 }
 
 /** Mudanças na lista: sessão não cancelada, não encerrada e sem partidas. */
+export async function assertDraftRosterUnlocked(tx: Tx, sessionId: string): Promise<void> {
+  if (await drawInPreVoting(tx, sessionId)) {
+    throw new UserFacingError("A lista de participantes está temporariamente fechada.");
+  }
+}
+
 export async function assertListChangesAllowed(tx: Tx, session: LockedSession, now: Date): Promise<void> {
   if (session.status === "CANCELLED") throw new UserFacingError("Esta sessão foi cancelada.");
   if (session.status === "FINISHED" || now >= session.endsAt) throw new UserFacingError("Esta sessão já terminou.");
@@ -244,6 +258,7 @@ export async function rebalanceLockedSession(
   if (session.status === "CANCELLED" || session.status === "FINISHED") return { promoted: [] };
   if (await participantsFrozen(tx, session.id)) return { promoted: [] };
   if (await drawVotingStarted(tx, session.id)) return { promoted: [] };
+  if (await drawInPreVoting(tx, session.id)) return { promoted: [] };
 
   const registrations = await tx.sessionRegistration.findMany({
     where: { gameSessionId: session.id, status: { in: ["PARTICIPANT", "WAITLISTED"] } },

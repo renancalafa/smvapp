@@ -188,10 +188,13 @@ function rolePenaltyOf(teams: DrawPlayerV3[][]): number {
 }
 
 function rawAxesOf(teams: DrawPlayerV3[][]): RawAxes {
-  const overalls = teams.map((t) => sum(t, (p) => p.overall));
-  const attacks = teams.map((t) => sum(t, (p) => p.attack));
-  const defenses = teams.map((t) => sum(t, (p) => p.defense));
-  const physicals = teams.map((t) => sum(t, (p) => p.physical));
+  const fullSize = Math.max(...teams.map((team) => team.length));
+  const normalizedTotal = (team: DrawPlayerV3[], pick: (player: DrawPlayerV3) => number) =>
+    sum(team, pick) * fullSize / team.length;
+  const overalls = teams.map((t) => normalizedTotal(t, (p) => p.overall));
+  const attacks = teams.map((t) => normalizedTotal(t, (p) => p.attack));
+  const defenses = teams.map((t) => normalizedTotal(t, (p) => p.defense));
+  const physicals = teams.map((t) => normalizedTotal(t, (p) => p.physical));
   const tops = teams.map((t) => t.filter((p) => p.overall >= TOP_OVERALL).length);
   const attackers = teams.map((t) => roleCounts(t).attackers);
   const defenders = teams.map((t) => roleCounts(t).defenders);
@@ -290,7 +293,7 @@ function optionsCompatible(
 ): boolean {
   const a = ids(left);
   const b = ids(right);
-  if (partitionDistance(a, b) < minDifference) return false;
+  if (partitionDistance(a, b, true) < minDifference) return false;
   if (maxOverlap !== null && maxTeamOverlap(a, b) > maxOverlap) return false;
   return true;
 }
@@ -304,6 +307,7 @@ export function generateDrawOptionsV3(input: {
   players: DrawPlayerV3[];
   teamCount: number;
   teamSize: number;
+  incompleteSize?: number;
   optionsCount: number;
   minDifference: number;
   rng: Rng;
@@ -312,7 +316,7 @@ export function generateDrawOptionsV3(input: {
   /** Panela fixa — ver `generateDrawOptions` (v2). */
   fixedTeam?: DrawPlayerV3[];
 }): GeneratedDrawV3 {
-  const { players, teamCount, teamSize, optionsCount, minDifference, rng, strategy, fixedTeam } =
+  const { players, teamCount, teamSize, incompleteSize, optionsCount, minDifference, rng, strategy, fixedTeam } =
     input;
   if (!isBalanceV3Strategy(strategy)) {
     throw new DrawGenerationErrorV3("Estratégia de equilíbrio avançado inválida.");
@@ -320,9 +324,13 @@ export function generateDrawOptionsV3(input: {
   if (fixedTeam && fixedTeam.length !== teamSize) {
     throw new DrawGenerationErrorV3(`A panela precisa ter exatamente ${teamSize} jogadores.`);
   }
-  if (players.length !== teamCount * teamSize) {
+  const expected = (teamCount - 1) * teamSize + (incompleteSize ?? teamSize);
+  if (incompleteSize !== undefined && (!Number.isInteger(incompleteSize) || incompleteSize < 1 || incompleteSize >= teamSize)) {
+    throw new DrawGenerationErrorV3("Tamanho do time incompleto inválido.");
+  }
+  if (players.length !== expected) {
     throw new DrawGenerationErrorV3(
-      `São necessários ${teamCount * teamSize} jogadores para ${teamCount} times de ${teamSize}.`,
+      `São necessários ${expected} jogadores para ${teamCount} times de ${teamSize}.`,
     );
   }
   if (optionsCount < 1) {
@@ -356,7 +364,7 @@ export function generateDrawOptionsV3(input: {
   for (let restart = 0; restart < CANDIDATE_RESTARTS; restart++) {
     const order = shuffle(players, rng);
     const teams = Array.from({ length: teamCount }, (_, index) =>
-      order.slice(index * teamSize, (index + 1) * teamSize),
+      order.slice(index * teamSize, index * teamSize + (index === teamCount - 1 ? incompleteSize ?? teamSize : teamSize)),
     );
     const cost = improve(teams, strategy, fixedTeam);
     const key = canonicalKey(ids(teams));
@@ -406,7 +414,7 @@ export function generateDrawOptionsV3(input: {
     for (let j = i + 1; j < chosen.length; j++) {
       const left = ids(chosen[i]!.teams);
       const right = ids(chosen[j]!.teams);
-      const distance = partitionDistance(left, right);
+      const distance = partitionDistance(left, right, true);
       const overlap = maxTeamOverlap(left, right);
       optionDistance = optionDistance === null ? distance : Math.min(optionDistance, distance);
       maxOverlapFound = maxOverlapFound === null ? overlap : Math.max(maxOverlapFound, overlap);

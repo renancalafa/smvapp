@@ -214,11 +214,13 @@ export function InvalidateDrawForm({
   sessionId,
   drawId,
   decided,
+  draftRevision,
   advanced,
 }: {
   sessionId: string;
   drawId: string;
   decided: boolean;
+  draftRevision?: number;
   advanced: AdvancedDrawUi;
 }) {
   const [state, formAction, pending] = useActionState(invalidateDrawAction, undefined);
@@ -233,7 +235,9 @@ export function InvalidateDrawForm({
         action={formAction}
         onSubmit={confirmSubmit({
           title: decided ? "Invalidar o sorteio oficial?" : "Invalidar este sorteio?",
-          description: decided
+          description: draftRevision !== undefined && regenerate
+            ? "As alterações manuais serão descartadas das opções ativas. O elenco e o histórico serão preservados."
+            : decided
             ? "Os times da sessão serão desfeitos; o histórico e os votos ficam preservados."
             : "Os votos ficam no histórico e não são transferidos.",
           confirmLabel: "Invalidar sorteio",
@@ -248,6 +252,7 @@ export function InvalidateDrawForm({
         </p>
         <input type="hidden" name="sessionId" value={sessionId} />
         <input type="hidden" name="drawId" value={drawId} />
+        {draftRevision !== undefined && <input type="hidden" name="draftRevision" value={draftRevision} />}
         <TextField label="Motivo" name="reason" required maxLength={300} />
         <label className={`flex min-h-11 items-center gap-3 ${darkBody}`}>
           <input

@@ -10,7 +10,7 @@ export type NightSessionStatus =
   | "FINISHED"
   | "CANCELLED";
 
-export type NightDrawStatus = "VOTING" | "DECIDED" | "TIED" | "INVALIDATED";
+export type NightDrawStatus = "PRE_VOTING" | "VOTING" | "DECIDED" | "TIED" | "INVALIDATED";
 
 export type NightModeSession = {
   id: string;
