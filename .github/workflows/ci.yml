@@ -45,3 +45,54 @@ jobs:
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:1/pelada_dev
         run: npm run build
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: pelada_dev
+        ports:
+          - '127.0.0.1:55447:5432'
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U ci -d pelada_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:55447/pelada_dev
+      SMV_DB_TARGET: local
+      PUSH_DISPATCH_ENABLED: 'false'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies and generate Prisma client
+        run: npm ci
+
+      - name: Apply committed migrations
+        run: npx --no-install prisma migrate deploy
+
+      - name: Verify migration status
+        run: npx --no-install prisma migrate status
+
+      - name: Check notification dispatch
+        run: npm run check:dispatch
+
+      - name: Check notification smoke dispatch
+        run: npm run check:smoke-dispatch
+
+      - name: Check finance
+        run: npm run check:finance
