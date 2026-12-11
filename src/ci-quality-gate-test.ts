@@ -1,1 +1,1 @@
-export const qualityGateProbe: number = "intentional test error";
+export const qualityGateProbe: number = 1;
