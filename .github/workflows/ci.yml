@@ -96,3 +96,30 @@ jobs:
 
       - name: Check finance
         run: npm run check:finance
+
+      - name: Initialize shared integration fixtures
+        run: npx --no-install tsx scripts/initialize-ci-fixtures.ts
+
+      - name: Check player responses and waitlist
+        run: npm run check:self-respond
+
+      - name: Check attendance locking
+        run: npm run check:attendance-lock
+
+      - name: Check attendance confirmation
+        run: npm run check:attendance-present
+
+      - name: Check Admin confirmation on behalf
+        run: npm run check:admin-confirm-on-behalf
+
+      - name: Check early draw
+        run: npm run check:early-draw
+
+      - name: Check match flow
+        run: npm run check:match-flow
+
+      - name: Check substitutions
+        run: npm run check:substitution
+
+      - name: Check session scouts
+        run: npm run check:session-scouts
