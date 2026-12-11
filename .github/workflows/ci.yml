@@ -88,6 +88,31 @@ jobs:
       - name: Verify migration status
         run: npx --no-install prisma migrate status
 
+      - name: Clone migrated database for concurrent kickoff
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          if [[ "$CI" != true || "$SMV_DB_TARGET" != local || "$PUSH_DISPATCH_ENABLED" != false ||
+                "${DIRECT_URL:-}" != "" ||
+                "$DATABASE_URL" != 'postgresql://ci:ci@127.0.0.1:55447/pelada_dev' ||
+                ! "$POSTGRES_CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Kickoff database cloning requires the disposable CI PostgreSQL service." >&2
+            exit 1
+          fi
+
+          # The migration commands have exited. Connect to postgres so pelada_dev remains idle.
+          docker exec -i --env PGPASSWORD=ci "$POSTGRES_CONTAINER_ID" \
+            psql -X --host=127.0.0.1 --username=ci --dbname=postgres --set=ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = 'pelada_dev') THEN
+              RAISE EXCEPTION 'pelada_dev still has open connections';
+            END IF;
+          END
+          $$;
+          CREATE DATABASE smv_kickoff_test TEMPLATE pelada_dev;
+          SQL
+
       - name: Check notification dispatch
         run: npm run check:dispatch
 
@@ -123,3 +148,8 @@ jobs:
 
       - name: Check session scouts
         run: npm run check:session-scouts
+
+      - name: Check concurrent kickoff on isolated database
+        env:
+          SMV_KICKOFF_TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:55447/smv_kickoff_test
+        run: npx --no-install tsx scripts/check-concurrent-kickoff.ts
