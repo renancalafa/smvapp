@@ -20,8 +20,9 @@ function fixtureDatabaseUrl(): string {
   const connectionString = requireLocalDatabaseUrl(process.env.DATABASE_URL);
   const url = new URL(connectionString);
   if (url.protocol !== "postgresql:" || url.hostname !== "127.0.0.1" ||
-      url.port !== "55447" || url.pathname !== "/pelada_dev" || url.username !== "ci" || url.search || url.hash) {
-    throw new FixtureError("CI fixtures require the disposable PostgreSQL service on 127.0.0.1:55447.");
+      !["55447", "55443"].includes(url.port) || url.pathname !== "/pelada_dev" ||
+      url.username !== "ci" || url.search || url.hash) {
+    throw new FixtureError("CI fixtures require the disposable PostgreSQL service on 127.0.0.1 port 55447 or 55443.");
   }
 
   return connectionString;

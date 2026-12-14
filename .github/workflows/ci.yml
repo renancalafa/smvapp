@@ -63,6 +63,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
+      pre-voting-postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: pelada_dev
+        ports:
+          - '127.0.0.1:55443:5432'
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U ci -d pelada_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       DATABASE_URL: postgresql://ci:ci@127.0.0.1:55447/pelada_dev
       SMV_DB_TARGET: local
@@ -153,3 +166,25 @@ jobs:
         env:
           SMV_KICKOFF_TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:55447/smv_kickoff_test
         run: npx --no-install tsx scripts/check-concurrent-kickoff.ts
+
+      - name: Apply committed migrations for pre-voting
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:55443/pelada_dev
+        run: npx --no-install prisma migrate deploy
+
+      - name: Verify pre-voting migration status
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:55443/pelada_dev
+        run: npx --no-install prisma migrate status
+
+      - name: Initialize isolated pre-voting fixtures
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:55443/pelada_dev
+        run: npx --no-install tsx scripts/initialize-ci-fixtures.ts
+
+      - name: Check pre-voting on isolated database
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:55443/pelada_dev
+          SMV_PRE_VOTING_TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:55443/pelada_dev
+          SMV_PRE_VOTING_HTTP: '0'
+        run: npx --no-install tsx scripts/check-pre-voting.ts
