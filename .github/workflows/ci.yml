@@ -41,6 +41,9 @@ jobs:
           npm run check:sw-push
           npm run check:deploy-production-preflight
 
+      - name: Check official Rotativos formation and borrowing
+        run: npx --no-install tsx scripts/check-official-rotativos.ts
+
       - name: Build
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:1/pelada_dev
@@ -101,7 +104,7 @@ jobs:
       - name: Verify migration status
         run: npx --no-install prisma migrate status
 
-      - name: Clone migrated database for concurrent kickoff
+      - name: Clone migrated database for concurrent kickoff and Rotativos
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: |
@@ -109,7 +112,7 @@ jobs:
                 "${DIRECT_URL:-}" != "" ||
                 "$DATABASE_URL" != 'postgresql://ci:ci@127.0.0.1:55447/pelada_dev' ||
                 ! "$POSTGRES_CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "Kickoff database cloning requires the disposable CI PostgreSQL service." >&2
+            echo "Integration database cloning requires the disposable CI PostgreSQL service." >&2
             exit 1
           fi
 
@@ -124,6 +127,7 @@ jobs:
           END
           $$;
           CREATE DATABASE smv_kickoff_test TEMPLATE pelada_dev;
+          CREATE DATABASE smv_rotativos_test TEMPLATE pelada_dev;
           SQL
 
       - name: Check notification dispatch
@@ -188,3 +192,9 @@ jobs:
           SMV_PRE_VOTING_TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:55443/pelada_dev
           SMV_PRE_VOTING_HTTP: '0'
         run: npx --no-install tsx scripts/check-pre-voting.ts
+
+      - name: Check persisted Rotativos on isolated database
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:55447/smv_rotativos_test
+          SMV_ROTATIVOS_TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:55447/smv_rotativos_test
+        run: npx --no-install tsx scripts/check-persisted-rotativos.ts
