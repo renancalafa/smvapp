@@ -1,0 +1,36 @@
+# The base-branch copy controls ownership. Keep new release-control inputs in
+# the owned directories below or update ownership in the same reviewed change.
+
+/.github/                                  @KevBeltrao
+
+# Release controllers, evidence verification, and safety checks.
+/scripts/deploy-production.ts              @KevBeltrao
+/scripts/check-deploy-production-preflight.ts @KevBeltrao
+/scripts/check-release-preflight.mjs       @KevBeltrao
+/scripts/stage-production.mjs              @KevBeltrao
+/scripts/check-staged-production.test.mjs @KevBeltrao
+/scripts/run-isolated-vercel-build.mjs     @KevBeltrao
+/scripts/release/                          @KevBeltrao
+/src/domain/deploy/                        @KevBeltrao
+/src/domain/db/database-safety.ts          @KevBeltrao
+/src/domain/push/database-identity.ts      @KevBeltrao
+/scripts/check-db-safety.ts                @KevBeltrao
+
+# Release policy, approved baseline records, and the locked CLI toolchain.
+/release/                                  @KevBeltrao
+/tools/vercel-cli/                         @KevBeltrao
+/docs/deploy-vercel-neon.md                @KevBeltrao
+
+# Root build, dependency, and upload policies used during delivery.
+/.gitattributes                            @KevBeltrao
+/.gitignore                                @KevBeltrao
+/.npmrc                                    @KevBeltrao
+/.vercelignore                             @KevBeltrao
+/vercel.json                               @KevBeltrao
+/vercel.ts                                 @KevBeltrao
+/package.json                              @KevBeltrao
+/package-lock.json                         @KevBeltrao
+/next.config.ts                            @KevBeltrao
+/postcss.config.mjs                        @KevBeltrao
+/prisma.config.ts                          @KevBeltrao
+/tsconfig.json                             @KevBeltrao
