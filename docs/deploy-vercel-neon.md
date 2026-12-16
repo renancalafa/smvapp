@@ -37,6 +37,19 @@ npm run deploy:production -- --commit=<sha-aprovado> --execute
 
 Checks locais: `npm run check:deploy-production-preflight`.
 
+### Preflight de release no GitHub Actions
+
+Execute **Release preflight** em `main` com o SHA completo da ponta atual. O workflow
+confere a árvore de origem e exige os jobs `validate` e `integration` bem-sucedidos
+na mesma tentativa do CI de push desse SHA. Se só parte dos jobs foi reexecutada e
+a tentativa não comprova os dois resultados, reexecute o CI completo.
+
+A aprovação do preflight cobre código e evidência de CI. Antes de habilitar staging,
+identifique o deployment ativo e seu SHA confiável, confirme que os aliases concordam
+e compare a árvore `prisma/migrations` e o arquivo `prisma/schema.prisma` com o candidato.
+Bloqueie staging se a referência ativa for desconhecida ou houver divergência.
+Migrations de produção seguem o procedimento humano e separado deste runbook.
+
 ## Segurança de banco (leia antes)
 
 - O `.env` **local** deve conter **somente** conexões loopback/`pelada_dev`. Nunca copie `DATABASE_URL`/`DIRECT_URL` de produção para desenvolvimento.
