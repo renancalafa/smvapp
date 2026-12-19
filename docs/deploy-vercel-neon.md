@@ -50,6 +50,49 @@ e compare a árvore `prisma/migrations` e o arquivo `prisma/schema.prisma` com o
 Bloqueie staging se a referência ativa for desconhecida ou houver divergência.
 Migrations de produção seguem o procedimento humano e separado deste runbook.
 
+
+### Staging prebuilt (arquitetura aprovada, execução desativada)
+
+O job opcional `prebuilt` roda em Linux x64 descartável, sem credenciais Vercel ou ambiente de produção. Após o preflight, ele revalida o SHA e a CI, gera `.vercel/output` em um snapshot Git isolado e inspeciona a saída no mesmo runner. A opção `build_prebuilt` é desligada por padrão. A saída não é publicada e o staging segue desativado. Usa a CLI 69.2.0 e o verificador fixados, configuração local mínima e sintética, dependências travadas e Prisma generate. Não usa vercel pull nem banco. O build recebe URL inerte e configuração pública de teste; segredos e bindings de aplicação ficam no runtime. Para um artefato futuro de produção, valide os valores NEXT_PUBLIC_* no build.
+
+O rascunho do uploader usa outro runner Linux e o ambiente `production` como gate de aprovação. O job e o ponto de entrada do controlador permanecem desativados. Preflight sem credenciais Vercel e o procedimento manual guardado continuam disponíveis.
+
+**Prova local em 2026-12-19.** No SHA fc3e9e5cada508b4a006b86747554a79a238946d, o verificador e a CLI Windows x64 69.2.0 passaram. Com HOME e config isolados, project.json sintético, arquivo de ambiente vazio e sem pull, build --prod avançou até a resolução de @vercel/next. Sem acesso aos pacotes, retornou Request failed; com acesso, falhou em EPERM ao criar um symlink no cache do builder. O config.json parcial declarou Build Output API v3, sem funções, estáticos ou Prisma gerado. Nenhuma dependência de autenticação foi observada até esse ponto; a execução completa segue sem comprovação.
+
+**Proposta original da prova Linux (histórico).** Em mudança separadamente aprovada, usar o runner Linux x64 e Node 24 de validate para executar somente o build local, com npm público, verificação da CLI, HOME isolado, configuração sintética e URL inerte. Exigir saída v3 com funções, estáticos e Prisma nos bundles. Não publicar artefatos nem usar Vercel secrets nessa prova.
+
+**Prova Linux aceita.** A PR #11, no commit `27492bdc730fefe12cd191a91e44b1dd6845e478`, gerou saída v3 com Node 24, sem credenciais. O adaptador Prisma foi encontrado nos chunks de servidor e `pg` foi inicializado a partir dos arquivos mapeados, sem conexão. `scripts/build-release-prebuilt.sh` e `scripts/verify-release-prebuilt.mjs` reaproveitam a prova. Ainda faltam a execução hospedada deste novo job e a validação do futuro handoff.
+
+### Pacote local e validação do handoff
+
+Depois da inspeção do build, o runner gera apenas `output.smv` e `manifest.json` em um diretório temporário. O payload usa um formato sem compressão com inventário e limites de tamanho. Contém a árvore de deploy `.vercel/output`. Diagnósticos e metadados auxiliares de build ficam de fora. Fontes explícitas de `filePathMap` são copiadas para `.vercel/output/_smv_files` e os mapas são ajustados sem mudar os destinos lógicos das funções. O pacote preserva aliases internos permitidos e exclui arquivos de credenciais, referências fora da árvore e alterações de ambiente ou agendas.
+
+O manifesto registra o SHA-256 do payload, repositório, commit, árvore, workflow, run, tentativa e versão da CLI. Para validar um handoff futuro, o consumidor deverá obter via API autenticada do GitHub o run concluído e o registro do artefato. O ID esperado e a árvore Git devem vir de evidência independente do manifesto. O validador calcula o digest do ZIP recebido, aceita apenas os dois arquivos esperados e confere o nome específico da tentativa (`smv-prebuilt-<run>-<attempt>`) e o digest do payload antes de extrair em um diretório novo. O manifesto sozinho não comprova proveniência. Como a origem precisa estar concluída com sucesso, o futuro consumidor roda após a conclusão do run produtor.
+
+A inspeção de credenciais detecta caminhos e padrões conhecidos. O isolamento do build sem segredos continua sendo a proteção primária. Esta fase não publica artefatos.
+
+### Uploader prebuilt independente (desativado)
+
+O checkout do controlador vem do SHA em main, separado do artefato. O job instala e verifica a CLI travada sem scripts de ciclo de vida. Os inputs separam o ID do run produtor, sua tentativa e o ID de artefato selecionado. O controlador consulta os metadados autenticados do GitHub e exige êxito do job `prebuilt` em outro run concluído no mesmo SHA. O download assinado recebe uma requisição sem cabeçalho de autorização.
+
+Após aprovação, o controlador revalida main e os dois jobs de CI. Valida ZIP, manifesto e payload antes da extração. O diretório extraído contém somente o output aprovado. CLI, controlador e configuração ficam fora dele. A única chamada de upload prevista é a CLI nativa, com `deploy --prebuilt --prod --skip-domain`, sem install, build ou execução de código do artefato. O token Vercel fica restrito a essa etapa, fora dos argumentos e dos arquivos. A comparação do Prisma e os controles de baseline, aliases e metadados do runtime continuam obrigatórios.
+
+A confiança no controlador depende do código revisado em main e da proteção do ambiente de aprovação. Autoaprovação por um único mantenedor não isola mudanças no controlador. Antes de habilitar qualquer execução, ensaie o ZIP real emitido pelo GitHub, a resolução dos mapas e a resposta da CLI sem dados de produção. Confirme também que as funções mantêm os bindings corretos e que os aliases permanecem no baseline. Nomes de variáveis e metadados de revisão não provam os valores efetivos do runtime.
+
+### Resultado do upload e recuperação
+
+O controlador tenta o upload uma única vez. Mesmo com timeout ou saída diferente de zero, ele aproveita referências completas em registros JSON ou URLs canônicas reconhecidas. A referência serve para consulta na API oficial, sem acessar a aplicação implantada. O diagnóstico omite a saída bruta da CLI e registra o ID conhecido e o identificador da tentativa para investigação manual.
+
+- **Staged confirmado.** A API identifica o projeto e a tentativa exata, confirma READY e promoção pendente, e os aliases e metadados de runtime passam pela verificação posterior. Um erro da CLI recuperado por essa evidência continua registrado como aviso.
+- **Falha confirmada.** O processo não chegou a iniciar ou a API confirma ERROR/CANCELED para a tentativa exata.
+- **Estado indeterminado.** Uma referência ausente, conflitante ou sem confirmação da API bloqueia o fluxo. Alterações de alias ou metadados também bloqueiam, mesmo quando o artefato foi confirmado como staged. Verifique o histórico de deploy e os aliases antes de considerar outra tentativa.
+
+Após cada tentativa, os dois aliases são verificados de forma independente. Erros posteriores são relatados junto com o erro original. Não há nova chamada automática de upload, promoção, exclusão, rollback ou alteração de aliases.
+
+O [CLI](https://vercel.com/docs/cli/deploy) documenta URL em stdout ou JSON no modo não interativo, e a [API](https://vercel.com/docs/rest-api/deployments/get-a-deployment-by-id-or-url) aceita ID ou hostname e distingue READY de promoção. O ensaio descartável ainda precisa confirmar os formatos reais de saída normal e parcial da CLI 69.2.0, o host canônico, o valor STAGED com aliasAssigned=false e a presença dos metadados da tentativa na API. Valores ausentes ou diferentes permanecem bloqueantes.
+
+O desenho anterior enviava fonte para build remoto. A implementação Phase 3.4 usa somente a arquitetura prebuilt descrita acima.
+
 ## Segurança de banco (leia antes)
 
 - O `.env` **local** deve conter **somente** conexões loopback/`pelada_dev`. Nunca copie `DATABASE_URL`/`DIRECT_URL` de produção para desenvolvimento.

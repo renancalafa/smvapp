@@ -42,6 +42,8 @@ jobs:
           npm run check:push-client
           npm run check:sw-push
           npm run check:deploy-production-preflight
+          node --test scripts/check-staged-production.test.mjs
+          node --test scripts/check-prebuilt-handoff.test.mjs
 
       - name: Check official Rotativos formation and borrowing
         run: npx --no-install tsx scripts/check-official-rotativos.ts
