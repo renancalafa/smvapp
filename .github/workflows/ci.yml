@@ -107,8 +107,22 @@ jobs:
           assert.equal(config.version, 3);
           assert.equal(config.crons?.length ?? 0, 0);
           const functions = path.join(output, "functions");
-          const entries = fs.readdirSync(functions, { recursive: true, withFileTypes: true });
-          const configs = entries.filter((entry) => entry.isFile() && entry.name === ".vc-config.json");
+          const outputRoot = fs.realpathSync(output);
+          const seenDirectories = new Set();
+          function listFiles(directory) {
+            const real = fs.realpathSync(directory);
+            assert(real.startsWith(outputRoot + path.sep), "Function content escapes build output");
+            if (seenDirectories.has(real)) return [];
+            seenDirectories.add(real);
+            return fs.readdirSync(real).flatMap((name) => {
+              const file = path.join(real, name);
+              const target = fs.realpathSync(file);
+              assert(target.startsWith(outputRoot + path.sep), "Function content escapes build output");
+              return fs.statSync(target).isDirectory() ? listFiles(target) : [target];
+            });
+          }
+          const entries = listFiles(functions);
+          const configs = entries.filter((file) => path.basename(file) === ".vc-config.json");
           assert(configs.length > 0, "Expected server functions");
           const staticRoot = path.join(output, "static");
           for (const file of ["sw.js", "offline.html"]) {
@@ -117,19 +131,23 @@ jobs:
           assert(fs.readdirSync(path.join(staticRoot, "_next", "static")).length > 0, "Missing Next.js assets");
           const expected = new Map([
             ["Prisma client", /@prisma[\\/]client[\\/]runtime|generated[\\/]prisma|PrismaClientKnownRequestError/],
-            ["PostgreSQL adapter", /@prisma[\\/]adapter-pg|PrismaPg/],
+            ["PostgreSQL adapter", /@prisma[\\/]adapter-pg|@prisma\+adapter-pg|PrismaPg/],
           ]);
-          for (const entry of entries) {
-            if (!entry.isFile() || expected.size === 0) continue;
-            const file = path.join(entry.parentPath, entry.name);
+          for (const file of entries) {
+            if (expected.size === 0) break;
             for (const [name, pattern] of expected) {
               if (pattern.test(file)) expected.delete(name);
             }
-            if (expected.size === 0 || !/\.(?:js|cjs|mjs|json)$/.test(entry.name)) continue;
+            if (expected.size === 0 || !/\.(?:js|cjs|mjs|json)$/.test(file)) continue;
             const contents = fs.readFileSync(file, "utf8");
             for (const [name, pattern] of expected) {
               if (pattern.test(contents)) expected.delete(name);
             }
+          }
+          console.log(`Output inspection so far: v${config.version}; ${configs.length} function configs; ${entries.length} files; static assets present; zero crons.`);
+          if (expected.size) {
+            const prismaFiles = entries.filter((file) => /prisma|adapter|postgres/i.test(file));
+            console.log("Relevant function paths:", prismaFiles.slice(0, 30).map((file) => path.relative(outputRoot, file)));
           }
           assert.equal(expected.size, 0, `Missing bundle evidence: ${[...expected.keys()].join(", ")}`);
           console.log(`Output inspection: Build Output API v${config.version}; ${configs.length} function configs; Next.js static assets, sw.js and offline.html; Prisma client and PostgreSQL adapter; zero crons.`);
