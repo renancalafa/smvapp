@@ -129,7 +129,6 @@ jobs:
             assert(fs.statSync(path.join(staticRoot, file)).isFile(), `Missing static asset ${file}`);
           }
           assert(fs.readdirSync(path.join(staticRoot, "_next", "static")).length > 0, "Missing Next.js assets");
-          assert(entries.some((file) => /\.(?:js|cjs|mjs|json)$/.test(file) && /PrismaClientKnownRequestError/.test(fs.readFileSync(file, "utf8"))), "Missing bundled Prisma Client evidence");
           const { spawnSync } = require("node:child_process");
           const { tmpdir } = require("node:os");
           const root = fs.realpathSync(".");
@@ -154,6 +153,14 @@ jobs:
             const data = JSON.parse(fs.readFileSync(file));
             return { directory: path.dirname(file), files: Object.entries(data.filePathMap ?? {}) };
           });
+          const clientPath = /@prisma[\\/]client[\\/]runtime|generated[\\/]prisma/;
+          const packagedClient = mapped.flatMap(({ files }) => files)
+            .find(([name]) => clientPath.test(name));
+          const inlineClient = entries.some((file) => clientPath.test(file) ||
+            (/\.(?:js|cjs|mjs|json)$/.test(file) &&
+              /PrismaClientKnownRequestError/.test(fs.readFileSync(file, "utf8"))));
+          assert(packagedClient || inlineClient, "Missing Prisma Client packaging evidence");
+          if (packagedClient) containedFile(root, packagedClient[1]);
           const adapterFunctions = mapped.filter(({ files }) => files.some(([name]) => adapterPath.test(name)));
           assert(adapterFunctions.length > 0, "No function filePathMap includes the PostgreSQL adapter");
           for (const { directory, files } of adapterFunctions) {
