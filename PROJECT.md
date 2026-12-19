@@ -1,5 +1,9 @@
 # Sistema de Gestão da Pelada
 
+## Contexto para novas conversas
+
+A referência verificada de mainline é `fc3e9e5cada508b4a006b86747554a79a238946d`. A PR #10 integrou a Vercel CLI 69.2.0 fixada e a verificação nativa Linux x64. Leia [Estado do desenvolvimento](docs/development-status.md) para distinguir mainline, trabalho local e evidência de produção. Em seguida, consulte [AGENTS.md](AGENTS.md), [README.md](README.md) e a documentação da área. A Phase 3.4.1 integra somente um rascunho de staging desativado.
+
 ## 1. Visão geral
 
 Aplicação web/PWA para gerenciamento de uma pelada semanal.

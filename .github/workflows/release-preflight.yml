@@ -7,6 +7,28 @@ on:
         description: Full commit SHA at the tip of main
         required: true
         type: string
+      build_prebuilt:
+        description: Build and verify prebuilt output without Vercel credentials
+        required: false
+        type: boolean
+        default: false
+      stage:
+        description: Reserved for the disabled staging draft
+        required: false
+        type: boolean
+        default: false
+      producer_run_id:
+        description: Completed prebuilt workflow run ID
+        required: false
+        type: string
+      producer_run_attempt:
+        description: Completed prebuilt workflow run attempt
+        required: false
+        type: string
+      artifact_id:
+        description: GitHub artifact ID selected from the producer run
+        required: false
+        type: string
 
 permissions:
   actions: read
@@ -45,3 +67,94 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
         run: node scripts/check-release-preflight.mjs
+
+  prebuilt:
+    if: ${{ inputs.build_prebuilt && github.ref == 'refs/heads/main' }}
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Revalidate exact source and CI evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: node scripts/check-release-preflight.mjs
+
+      - name: Install locked Vercel CLI without lifecycle scripts
+        working-directory: tools/vercel-cli
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build and inspect prebuilt output
+        shell: bash
+        env:
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: bash scripts/build-release-prebuilt.sh "$RELEASE_COMMIT_SHA"
+
+  stage:
+    # Phase 3.4 uploader draft. No dispatch can execute this job.
+    if: ${{ false }}
+    needs: preflight
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out approved workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Revalidate approved source and CI evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: node scripts/check-release-preflight.mjs
+
+      # Only the reviewed toolchain is installed on this fresh runner.
+      - name: Prepare locked Vercel CLI without credentials
+        env:
+          VERCEL_TELEMETRY_DISABLED: '1'
+        run: |
+          test "$(uname -sm)" = 'Linux x86_64'
+          toolchain="$RUNNER_TEMP/smv-vercel-cli"
+          mkdir "$toolchain"
+          cp tools/vercel-cli/{package.json,package-lock.json,verify.mjs} "$toolchain/"
+          cd "$toolchain"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node verify.mjs
+          native_version="$(./node_modules/@vercel/vc-native-linux-x64/bin/vercel --version)"
+          printf '%s\n' "$native_version"
+          grep -Fxq '69.2.0' <<< "$native_version"
+
+      - name: Verify and stage approved prebuilt output
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+          SMV_STAGE_REQUESTED: ${{ inputs.stage }}
+          SMV_PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}
+          SMV_PRODUCER_RUN_ATTEMPT: ${{ inputs.producer_run_attempt }}
+          SMV_PREBUILT_ARTIFACT_ID: ${{ inputs.artifact_id }}
+          SMV_ALLOW_PRODUCTION_DEPLOY: I_UNDERSTAND
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+        run: node scripts/stage-production.mjs
