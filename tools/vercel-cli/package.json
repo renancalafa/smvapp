@@ -1,0 +1,8 @@
+{
+  "name": "smv-vercel-cli",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "vercel": "69.2.0"
+  }
+}
