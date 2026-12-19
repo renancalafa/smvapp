@@ -171,7 +171,10 @@ jobs:
               if (!inspectedChunks.has(file)) {
                 const code = fs.readFileSync(file, "utf8");
                 inspectedChunks.set(file, {
-                  adapter: code.includes("@prisma/adapter-pg") && code.includes("adapterName"),
+                  // Prisma Client itself contains an adapter usage example. Match
+                  // implementation strings from the locked PostgreSQL driver.
+                  adapter: code.includes("@prisma/adapter-pg") &&
+                    code.includes("Error in performIO: %O") && code.includes("ROLLBACK TO SAVEPOINT"),
                   pgClient: code.includes("Connection terminated unexpectedly"),
                   pgPool: code.includes("Cannot use a pool after calling end on the pool"),
                 });
@@ -194,7 +197,12 @@ jobs:
             }
             console.log(`Packaged adapter in compiled chunk ${adapter.name} (${path.relative(outputRoot, directory)}); pg ${externalPg.length ? "mapped as external files" : "client and pool bundled"}.`);
           }
-          for (const { directory, files } of adapterFunctions) {
+          const externalFunctions = [
+            ...adapterFunctions.map((fn) => ({ ...fn, adapterExternal: true })),
+            ...bundledFunctions.filter(({ files }) => files.some(([name]) => pgPath.test(name)))
+              .map((fn) => ({ ...fn, adapterExternal: false })),
+          ];
+          for (const { directory, files, adapterExternal } of externalFunctions) {
             assert(files.some(([name]) => pgPath.test(name)), "Adapter function does not map pg");
             const mount = fs.mkdtempSync(path.join(tmpdir(), "smv-function-proof-"));
             try {
@@ -213,16 +221,28 @@ jobs:
                 const { createRequire } = require("node:module");
                 const { sep } = require("node:path");
                 const root = process.cwd() + sep;
-                const entry = require.resolve("@prisma/adapter-pg");
-                assert(entry.startsWith(root), "Adapter resolved outside the function mount");
-                const fromAdapter = createRequire(entry);
-                assert(fromAdapter.resolve("pg").startsWith(root), "pg resolved outside the function mount");
-                const { PrismaPg } = require(entry);
-                const adapter = new PrismaPg({ connectionString: "postgresql://ci:ci@127.0.0.1:1/pelada_dev" });
-                assert.equal(adapter.provider, "postgres");
-              `], { cwd: mount, env: {}, encoding: "utf8", timeout: 10_000 });
+                require("node:net").Socket.prototype.connect = () => {
+                  throw Error("Network access is forbidden in the packaging probe");
+                };
+                const options = { connectionString: "postgresql://ci:ci@127.0.0.1:1/pelada_dev" };
+                let load = require;
+                if (process.argv[1] === "external-adapter") {
+                  const entry = require.resolve("@prisma/adapter-pg");
+                  assert(entry.startsWith(root), "Adapter resolved outside the function mount");
+                  load = createRequire(entry);
+                  const { PrismaPg } = require(entry);
+                  assert.equal(new PrismaPg(options).provider, "postgres");
+                }
+                assert(load.resolve("pg").startsWith(root), "pg resolved outside the function mount");
+                const { Pool } = load("pg");
+                const pool = new Pool(options);
+                assert.equal(pool.totalCount, 0);
+                pool.end().catch((error) => { throw error; });
+              `, adapterExternal ? "external-adapter" : "bundled-adapter"], {
+                cwd: mount, env: {}, encoding: "utf8", timeout: 10_000,
+              });
               assert.equal(result.status, 0, result.stderr || result.error?.message || "Adapter initialization failed");
-              console.log(`Packaged adapter and pg initialized without connecting: ${path.relative(outputRoot, directory)}.`);
+              console.log(`Packaged pg initialized without connecting: ${path.relative(outputRoot, directory)}.`);
             } finally {
               fs.rmSync(mount, { recursive: true, force: true });
             }
