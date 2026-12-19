@@ -46,6 +46,23 @@ jobs:
       - name: Check official Rotativos formation and borrowing
         run: npx --no-install tsx scripts/check-official-rotativos.ts
 
+      - name: Verify pinned Vercel CLI on Linux x64
+        working-directory: tools/vercel-cli
+        env:
+          VERCEL_TELEMETRY_DISABLED: '1'
+        run: |
+          test "$(uname -sm)" = 'Linux x86_64'
+          npm ci --ignore-scripts --no-audit --no-fund
+          node verify.mjs
+
+          launcher_version="$(node node_modules/vercel/dist/vc.js --version)"
+          printf '%s\n' "$launcher_version"
+          grep -Fxq '69.2.0' <<< "$launcher_version"
+
+          native_version="$(./node_modules/@vercel/vc-native-linux-x64/bin/vercel --version)"
+          printf '%s\n' "$native_version"
+          grep -Fxq '69.2.0' <<< "$native_version"
+
       - name: Build
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:1/pelada_dev
