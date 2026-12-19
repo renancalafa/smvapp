@@ -132,11 +132,15 @@ jobs:
           const { spawnSync } = require("node:child_process");
           const { tmpdir } = require("node:os");
           const root = fs.realpathSync(".");
-          function containedFile(directory, relativePath) {
+          function containedPath(directory, relativePath) {
             assert.equal(typeof relativePath, "string");
             assert(!path.isAbsolute(relativePath), "Unexpected absolute package path");
             const resolved = fs.realpathSync(path.resolve(directory, relativePath));
             assert(resolved.startsWith(directory + path.sep), "Package path escapes its root");
+            return resolved;
+          }
+          function containedFile(directory, relativePath) {
+            const resolved = containedPath(directory, relativePath);
             assert(fs.statSync(resolved).isFile(), "Mapped dependency must be a file");
             return resolved;
           }
@@ -213,8 +217,15 @@ jobs:
                 assert(!path.isAbsolute(name), "Unexpected absolute function path");
                 const destination = path.resolve(mount, name);
                 assert(destination.startsWith(mount + path.sep), "Function mount path escapes its root");
-                fs.mkdirSync(path.dirname(destination), { recursive: true });
-                fs.copyFileSync(containedFile(root, source), destination);
+                const mappedSource = containedPath(root, source);
+                const sourceType = fs.statSync(mappedSource);
+                if (sourceType.isDirectory()) {
+                  fs.mkdirSync(destination, { recursive: true });
+                } else {
+                  assert(sourceType.isFile(), "Mapped package entry must be a file or directory");
+                  fs.mkdirSync(path.dirname(destination), { recursive: true });
+                  fs.copyFileSync(mappedSource, destination);
+                }
               }
               const result = spawnSync(process.execPath, ["-e", `
                 const assert = require("node:assert/strict");
