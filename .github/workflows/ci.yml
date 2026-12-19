@@ -162,7 +162,38 @@ jobs:
           assert(packagedClient || inlineClient, "Missing Prisma Client packaging evidence");
           if (packagedClient) containedFile(root, packagedClient[1]);
           const adapterFunctions = mapped.filter(({ files }) => files.some(([name]) => adapterPath.test(name)));
-          assert(adapterFunctions.length > 0, "No function filePathMap includes the PostgreSQL adapter");
+          // Turbopack can inline dependencies into server chunks. Inspect the bytes
+          // referenced by function maps, not just files physically inside .func.
+          const inspectedChunks = new Map();
+          const bundledFunctions = mapped.flatMap(({ directory, files }) => {
+            const chunks = files.filter(([name]) => /\.(?:js|cjs|mjs)$/.test(name)).map(([name, source]) => {
+              const file = containedFile(root, source);
+              if (!inspectedChunks.has(file)) {
+                const code = fs.readFileSync(file, "utf8");
+                inspectedChunks.set(file, {
+                  adapter: code.includes("@prisma/adapter-pg") && code.includes("adapterName"),
+                  pgClient: code.includes("Connection terminated unexpectedly"),
+                  pgPool: code.includes("Cannot use a pool after calling end on the pool"),
+                });
+              }
+              return { name, ...inspectedChunks.get(file) };
+            });
+            const adapter = chunks.find((chunk) => chunk.adapter);
+            return adapter ? [{ directory, files, chunks, adapter }] : [];
+          });
+          assert(adapterFunctions.length || bundledFunctions.length,
+            "No function packages adapter files or a compiled PostgreSQL adapter");
+          for (const { directory, files, chunks, adapter } of bundledFunctions) {
+            const externalPg = files.filter(([name]) => pgPath.test(name));
+            if (externalPg.length) {
+              for (const [, source] of externalPg) containedFile(root, source);
+              assert(externalPg.some(([name]) => /\/lib\/index\.js$/.test(name)), "Mapped pg is missing its entry point");
+            } else {
+              assert(chunks.some((chunk) => chunk.pgClient) && chunks.some((chunk) => chunk.pgPool),
+                "Compiled adapter function has no packaged pg client and pool");
+            }
+            console.log(`Packaged adapter in compiled chunk ${adapter.name} (${path.relative(outputRoot, directory)}); pg ${externalPg.length ? "mapped as external files" : "client and pool bundled"}.`);
+          }
           for (const { directory, files } of adapterFunctions) {
             assert(files.some(([name]) => pgPath.test(name)), "Adapter function does not map pg");
             const mount = fs.mkdtempSync(path.join(tmpdir(), "smv-function-proof-"));
