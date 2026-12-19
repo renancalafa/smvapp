@@ -129,28 +129,67 @@ jobs:
             assert(fs.statSync(path.join(staticRoot, file)).isFile(), `Missing static asset ${file}`);
           }
           assert(fs.readdirSync(path.join(staticRoot, "_next", "static")).length > 0, "Missing Next.js assets");
-          const expected = new Map([
-            ["Prisma client", /@prisma[\\/]client[\\/]runtime|generated[\\/]prisma|PrismaClientKnownRequestError/],
-            ["PostgreSQL adapter", /@prisma[\\/]adapter-pg|@prisma\+adapter-pg|PrismaPg/],
-          ]);
-          for (const file of entries) {
-            if (expected.size === 0) break;
-            for (const [name, pattern] of expected) {
-              if (pattern.test(file)) expected.delete(name);
-            }
-            if (expected.size === 0 || !/\.(?:js|cjs|mjs|json)$/.test(file)) continue;
-            const contents = fs.readFileSync(file, "utf8");
-            for (const [name, pattern] of expected) {
-              if (pattern.test(contents)) expected.delete(name);
+          assert(entries.some((file) => /\.(?:js|cjs|mjs|json)$/.test(file) && /PrismaClientKnownRequestError/.test(fs.readFileSync(file, "utf8"))), "Missing bundled Prisma Client evidence");
+          const { spawnSync } = require("node:child_process");
+          const { tmpdir } = require("node:os");
+          const root = fs.realpathSync(".");
+          function containedFile(directory, relativePath) {
+            assert.equal(typeof relativePath, "string");
+            assert(!path.isAbsolute(relativePath), "Unexpected absolute package path");
+            const resolved = fs.realpathSync(path.resolve(directory, relativePath));
+            assert(resolved.startsWith(directory + path.sep), "Package path escapes its root");
+            assert(fs.statSync(resolved).isFile(), "Mapped dependency must be a file");
+            return resolved;
+          }
+          const traceFiles = fs.readdirSync(".next/server", { recursive: true, withFileTypes: true })
+            .filter((entry) => entry.isFile() && entry.name.endsWith(".nft.json"));
+          const adapterTraces = traceFiles.filter((entry) => {
+            const trace = JSON.parse(fs.readFileSync(path.join(entry.parentPath, entry.name)));
+            return trace.files.some((file) => file.includes("node_modules/@prisma/adapter-pg/"));
+          });
+          console.log(`Dependency traces: ${adapterTraces.length} of ${traceFiles.length} include @prisma/adapter-pg.`);
+          const adapterPath = /(?:^|\/)node_modules\/@prisma\/adapter-pg\//;
+          const pgPath = /(?:^|\/)node_modules\/pg\//;
+          const mapped = configs.map((file) => {
+            const data = JSON.parse(fs.readFileSync(file));
+            return { directory: path.dirname(file), files: Object.entries(data.filePathMap ?? {}) };
+          });
+          const adapterFunctions = mapped.filter(({ files }) => files.some(([name]) => adapterPath.test(name)));
+          assert(adapterFunctions.length > 0, "No function filePathMap includes the PostgreSQL adapter");
+          for (const { directory, files } of adapterFunctions) {
+            assert(files.some(([name]) => pgPath.test(name)), "Adapter function does not map pg");
+            const mount = fs.mkdtempSync(path.join(tmpdir(), "smv-function-proof-"));
+            try {
+              // Reconstruct the dependency files that this function will receive.
+              // Do not let Node fall back to the build checkout's node_modules.
+              for (const [name, source] of files) {
+                if (!/(?:^|\/)node_modules\//.test(name)) continue;
+                assert(!path.isAbsolute(name), "Unexpected absolute function path");
+                const destination = path.resolve(mount, name);
+                assert(destination.startsWith(mount + path.sep), "Function mount path escapes its root");
+                fs.mkdirSync(path.dirname(destination), { recursive: true });
+                fs.copyFileSync(containedFile(root, source), destination);
+              }
+              const result = spawnSync(process.execPath, ["-e", `
+                const assert = require("node:assert/strict");
+                const { createRequire } = require("node:module");
+                const { sep } = require("node:path");
+                const root = process.cwd() + sep;
+                const entry = require.resolve("@prisma/adapter-pg");
+                assert(entry.startsWith(root), "Adapter resolved outside the function mount");
+                const fromAdapter = createRequire(entry);
+                assert(fromAdapter.resolve("pg").startsWith(root), "pg resolved outside the function mount");
+                const { PrismaPg } = require(entry);
+                const adapter = new PrismaPg({ connectionString: "postgresql://ci:ci@127.0.0.1:1/pelada_dev" });
+                assert.equal(adapter.provider, "postgres");
+              `], { cwd: mount, env: {}, encoding: "utf8", timeout: 10_000 });
+              assert.equal(result.status, 0, result.stderr || result.error?.message || "Adapter initialization failed");
+              console.log(`Packaged adapter and pg initialized without connecting: ${path.relative(outputRoot, directory)}.`);
+            } finally {
+              fs.rmSync(mount, { recursive: true, force: true });
             }
           }
-          console.log(`Output inspection so far: v${config.version}; ${configs.length} function configs; ${entries.length} files; static assets present; zero crons.`);
-          if (expected.size) {
-            const prismaFiles = entries.filter((file) => /prisma|adapter|postgres/i.test(file));
-            console.log("Relevant function paths:", prismaFiles.slice(0, 30).map((file) => path.relative(outputRoot, file)));
-          }
-          assert.equal(expected.size, 0, `Missing bundle evidence: ${[...expected.keys()].join(", ")}`);
-          console.log(`Output inspection: Build Output API v${config.version}; ${configs.length} function configs; Next.js static assets, sw.js and offline.html; Prisma client and PostgreSQL adapter; zero crons.`);
+          console.log(`Output inspection: Build Output API v${config.version}; ${configs.length} function configs; Next.js static assets, sw.js and offline.html; Prisma Client and pg adapter; zero crons.`);
           NODE
 
       - name: Build
