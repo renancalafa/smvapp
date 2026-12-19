@@ -61,7 +61,7 @@ O rascunho do uploader usa outro runner Linux e o ambiente `production` como gat
 
 **Proposta original da prova Linux (histórico).** Em mudança separadamente aprovada, usar o runner Linux x64 e Node 24 de validate para executar somente o build local, com npm público, verificação da CLI, HOME isolado, configuração sintética e URL inerte. Exigir saída v3 com funções, estáticos e Prisma nos bundles. Não publicar artefatos nem usar Vercel secrets nessa prova.
 
-**Prova Linux aceita.** A PR #11, no commit `27492bdc730fefe12cd191a91e44b1dd6845e478`, gerou saída v3 com Node 24, sem credenciais. O adaptador Prisma foi encontrado nos chunks de servidor e `pg` foi inicializado a partir dos arquivos mapeados, sem conexão. `scripts/build-release-prebuilt.sh` e `scripts/verify-release-prebuilt.cjs` reaproveitam a prova. Ainda faltam a execução hospedada deste novo job e a validação do futuro handoff.
+**Prova Linux aceita.** A PR #11, no commit `27492bdc730fefe12cd191a91e44b1dd6845e478`, gerou saída v3 com Node 24, sem credenciais. O adaptador Prisma foi encontrado nos chunks de servidor e `pg` foi inicializado a partir dos arquivos mapeados, sem conexão. `scripts/build-release-prebuilt.sh` e `scripts/verify-release-prebuilt.mjs` reaproveitam a prova. Ainda faltam a execução hospedada deste novo job e a validação do futuro handoff.
 
 ### Pacote local e validação do handoff
 

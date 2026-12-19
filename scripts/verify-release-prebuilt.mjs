@@ -1,6 +1,8 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 const output = ".vercel/output";
 const config = JSON.parse(fs.readFileSync(path.join(output, "config.json")));
 assert.equal(config.version, 3);
@@ -28,8 +30,6 @@ for (const file of ["sw.js", "offline.html"]) {
   assert(fs.statSync(path.join(staticRoot, file)).isFile(), `Missing static asset ${file}`);
 }
 assert(fs.readdirSync(path.join(staticRoot, "_next", "static")).length > 0, "Missing Next.js assets");
-const { spawnSync } = require("node:child_process");
-const { tmpdir } = require("node:os");
 const root = fs.realpathSync(".");
 function containedPath(directory, relativePath) {
   assert.equal(typeof relativePath, "string");

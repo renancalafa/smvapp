@@ -145,7 +145,8 @@ function validateRecords(records) {
 // parser validates all sizes, metadata and bytes before any filesystem writes.
 export function encodePayload(records) {
   validateRecords(records);
-  const header = Buffer.from(JSON.stringify(records.map(({ bytes, ...entry }) => entry)));
+  const header = Buffer.from(JSON.stringify(records.map(({ name, type, size, target, executable }) =>
+    ({ name, type, size, target, executable }))));
   assert(header.length <= maxHeader, "Oversized archive header");
   const size = Buffer.alloc(4);
   size.writeUInt32BE(header.length);

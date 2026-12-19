@@ -39,5 +39,5 @@ time env -i PATH="$PATH" HOME="$proof/home" XDG_CONFIG_HOME="$proof/home" \
   DATABASE_URL="$inert_database" DIRECT_URL="$inert_database" SMV_DB_TARGET=local \
   PUSH_DISPATCH_ENABLED=false NEXT_PUBLIC_VAPID_PUBLIC_KEY="$public_key" \
   "$cli" build --prod --global-config "$proof/global"
-node "$root/scripts/verify-release-prebuilt.cjs"
+node "$root/scripts/verify-release-prebuilt.mjs"
 node "$root/scripts/package-release-prebuilt.mjs" "$PWD" "$proof/package" "$candidate" "$tree"
