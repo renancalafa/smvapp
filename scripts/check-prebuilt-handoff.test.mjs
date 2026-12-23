@@ -277,9 +277,13 @@ function uploaderEvidence(t) {
   return { input, responses, calls, f };
 }
 
-test("function maps accept hashed Prisma and pg packages and reject unrelated Next dependencies", (t) => {
+test("function maps accept reviewed hashed runtime packages and reject unrelated Next dependencies", (t) => {
   const f = fixture(t);
-  for (const mapped of [".next/node_modules/@prisma/client-2c3a283f134fdcb6", ".next/node_modules/pg-587764f78a6c7a9c"]) {
+  for (const mapped of [
+    ".next/node_modules/@prisma/client-2c3a283f134fdcb6",
+    ".next/node_modules/pg-587764f78a6c7a9c",
+    ".next/node_modules/@aws-sdk/client-s3-ecbef8e33fd0b8f0",
+  ]) {
     f.write(mapped + "/package.json", "{}");
     f.config.filePathMap[mapped] = mapped;
     f.config.filePathMap[mapped + "/package.json"] = mapped + "/package.json";
@@ -287,8 +291,8 @@ test("function maps accept hashed Prisma and pg packages and reject unrelated Ne
   f.write(f.functionConfig, JSON.stringify(f.config));
   assert.doesNotThrow(f.pack);
 
-  f.config.filePathMap["unexpected.js"] = ".next/node_modules/unreviewed/index.js";
-  f.write(".next/node_modules/unreviewed/index.js", "");
+  f.config.filePathMap["unexpected.js"] = ".next/node_modules/unreviewed-ecbef8e33fd0b8f0/index.js";
+  f.write(".next/node_modules/unreviewed-ecbef8e33fd0b8f0/index.js", "");
   f.write(f.functionConfig, JSON.stringify(f.config));
   assert.throws(f.pack, /Unexpected mapped source path/);
 });
