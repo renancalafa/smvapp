@@ -3,6 +3,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { maxPayloadBytes } from "./release-prebuilt-handoff.mjs";
 import { verifyDownloadedHandoff } from "./release-prebuilt-transport.mjs";
+import { releaseNodeVersion } from "./release-runtime-evidence.mjs";
 
 const magic = Buffer.from("SMVPREBUILT1\n");
 const maxEntries = 30_000;
@@ -111,7 +112,7 @@ function validateRecords(records) {
   const mapped = new Set();
   for (const record of configs) {
     const config = parseConfig(record);
-    assert.equal(config.runtime, "nodejs24.x", "Unexpected runtime");
+    assert.equal(config.runtime, `nodejs${releaseNodeVersion}`, "Unexpected runtime");
     const mount = posix.dirname(record.name);
     assert(config.filePathMap === undefined || (config.filePathMap &&
       typeof config.filePathMap === "object" && !Array.isArray(config.filePathMap)), "Invalid function file map");
