@@ -14,8 +14,8 @@ const payloadRoots = new Set(["config.json", "functions", "static", "prerenders"
 // Builder logs and build bookkeeping are outside the deployment payload.
 const omittedRoots = new Set(["builds.json", "diagnostics"]);
 const allowedSource = /^(?:(?:\.next\/server|node_modules|src\/generated\/prisma)\/.+|\.next\/(?:BUILD_ID|package\.json|[a-z-]+-manifest\.json|required-server-files\.json)|package\.json)$/;
-const mappedPrismaClient = /^\.next\/node_modules\/@prisma\/client-[a-f0-9]{16}(?:\/.+)?$/;
-const isAllowedSource = (source) => allowedSource.test(source) || mappedPrismaClient.test(source);
+const mappedDatabaseDependency = /^\.next\/node_modules\/(?:@prisma\/client|pg)-[a-f0-9]{16}(?:\/.+)?$/;
+const isAllowedSource = (source) => allowedSource.test(source) || mappedDatabaseDependency.test(source);
 
 function resolveInside(root, file) {
   const actual = realpathSync(file);
