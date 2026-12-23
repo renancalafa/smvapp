@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSyn
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  createManifest, maxPayloadBytes, publicVapidDigest, readBounded, toolchain, workflowPath,
+  assertApprovedPublicVapid, createManifest, maxPayloadBytes, readBounded, toolchain, workflowPath,
 } from "./release-prebuilt-handoff.mjs";
 import { assertReleaseCertificate, encryptReleasePayload } from "./release-artifact-cms.mjs";
 import { encodePayload, inspectPayload, maxFile, safePath } from "./release-prebuilt-payload.mjs";
@@ -127,7 +127,7 @@ function main() {
     repository: env.GITHUB_REPOSITORY, repositoryId: Number(env.GITHUB_REPOSITORY_ID),
     commit, tree, workflow: workflowPath, runId: Number(env.GITHUB_RUN_ID),
     runAttempt: Number(env.GITHUB_RUN_ATTEMPT), builder: toolchain,
-    vapidDigest: publicVapidDigest(env.SMV_RELEASE_PUBLIC_VAPID_KEY),
+    vapidDigest: assertApprovedPublicVapid(env.SMV_RELEASE_PUBLIC_VAPID_KEY),
   });
   const encrypted = encryptReleasePayload(payload, env.SMV_RELEASE_ARTIFACT_CERT);
   mkdirSync(resolve(destination), { mode: 0o700 });

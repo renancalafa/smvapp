@@ -9,6 +9,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 import { artifactName, createManifest, digest, publicVapidDigest, toolchain, verifyHandoff, workflowPath } from "./release-prebuilt-handoff.mjs";
 import { decryptReleasePayload, encryptReleasePayload } from "./release-artifact-cms.mjs";
 import { createHash, X509Certificate } from "node:crypto";
+import { verifyReleaseHandoff } from "./verify-release-handoff.mjs";
 import { extractVerifiedPayload, inspectPayload } from "./release-prebuilt-payload.mjs";
 import { packagePrebuilt } from "./package-release-prebuilt.mjs";
 import { verifyDownloadedHandoff } from "./release-prebuilt-transport.mjs";
@@ -253,7 +254,8 @@ function uploaderEvidence(t) {
     "/actions/artifacts/8": wrapped.artifact,
     "/actions/runs/12/attempts/2/jobs?per_page=100": {
       total_count: 1, jobs: [{ name: "prebuilt", run_id: 12, run_attempt: 2,
-        head_sha: producer.commit, status: "completed", conclusion: "success" }],
+        head_sha: producer.commit, status: "completed", conclusion: "success",
+        steps: [{ name: "Publish encrypted release candidate", conclusion: "success" }] }],
     },
   };
   const input = {
@@ -327,7 +329,8 @@ test("only a matching CMS private key exposes the release payload", (t) => {
   ).digest("hex");
   const options = { openssl, fingerprint };
   const input = f.handoff();
-  assert.throws(() => encryptReleasePayload(input.payload, cert, { openssl }), /fingerprint is not configured/);
+  assert.throws(() => encryptReleasePayload(input.payload, cert, { openssl, fingerprint: null }), /fingerprint is not configured/);
+  assert.throws(() => encryptReleasePayload(input.payload, cert, { openssl }), /reviewed fingerprint/);
   assert.throws(() => encryptReleasePayload(input.payload, wrong.cert, options), /reviewed fingerprint/);
   const encrypted = encryptReleasePayload(input.payload, cert, options);
   const wrapped = transport(input, "output.smv.cms", encrypted);
@@ -346,14 +349,74 @@ for (const [label, change, error] of [
   ["stale producer SHA", ({ responses }) => { responses["/actions/runs/12"].head_sha = "d".repeat(40); }, /Untrusted workflow run/],
   ["stale producer attempt", ({ responses }) => { responses["/actions/runs/12"].run_attempt = 3; }, /Untrusted workflow run/],
   ["artifact from a different run", ({ responses }) => { responses["/actions/artifacts/8"].workflow_run.id = 99; }, /Untrusted artifact/],
+  ["wrong artifact ID in GitHub metadata", ({ responses }) => { responses["/actions/artifacts/8"].id = 77; }, /Untrusted artifact/],
   ["wrong workflow", ({ responses }) => { responses["/actions/workflows/release-preflight.yml"].path = ".github/workflows/other.yml"; }, /Untrusted artifact producer/],
   ["failed producer build", ({ responses }) => { responses["/actions/runs/12/attempts/2/jobs?per_page=100"].jobs[0].conclusion = "failure"; }, /did not succeed/],
+  ["skipped producer publication", ({ responses }) => {
+    responses["/actions/runs/12/attempts/2/jobs?per_page=100"].jobs[0].steps[0].conclusion = "skipped";
+  }, /Explicit producer publication/],
 ]) {
   test(`uploader rejects ${label} before download`, async (t) => {
     const fixture = uploaderEvidence(t);
     change(fixture);
     await assert.rejects(readReleaseArtifact(fixture.input), error);
     assert(!fixture.calls.includes("download"));
+  });
+}
+
+function rehearsal(t) {
+  const f = uploaderEvidence(t);
+  const { input, responses } = f;
+  const sha = input.commit;
+  const repository = { id: Number(input.env.GITHUB_REPOSITORY_ID) };
+  const ci = { id: 80, run_attempt: 1, workflow_id: 41, path: ".github/workflows/ci.yml",
+    event: "push", head_branch: "main", head_sha: sha, repository, head_repository: repository,
+    status: "completed", conclusion: "success" };
+  responses["/git/ref/heads/main"] = { ref: "refs/heads/main", object: { type: "commit", sha } };
+  responses["/actions/workflows/ci.yml"] = { id: 41, path: ci.path };
+  responses[`/actions/workflows/41/runs?branch=main&event=push&head_sha=${sha}&per_page=1`] = { workflow_runs: [ci] };
+  responses["/actions/runs/80/attempts/1/jobs?per_page=100"] = {
+    total_count: 2, jobs: ["validate", "integration"].map((name, index) => ({
+      id: 81 + index, name, run_id: 80, run_attempt: 1, head_sha: sha, status: "completed", conclusion: "success",
+    })),
+  };
+  return { ...f, ci, options: {
+    env: { ...input.env, RELEASE_COMMIT_SHA: sha, SMV_HANDOFF_MODE: "verify", SMV_RELEASE_ARTIFACT_KEY: "test-only" },
+    git: ([command, ref]) => command === "status" ? "" : ref === "HEAD^{tree}" ? input.tree : sha,
+    github: { api: input.api, download: input.download },
+    assertKey: (key) => assert.equal(key, "test-only"),
+    assertVapid: publicVapidDigest,
+    decrypt: (bytes) => bytes,
+  } };
+}
+
+test("verification-only dispatch revalidates exact CI and returns only trusted handoff evidence", async (t) => {
+  const { options, calls } = rehearsal(t);
+  const result = await verifyReleaseHandoff(options);
+  assert.equal(result.artifactId, 8);
+  assert.equal(result.ciRun, 80);
+  assert.equal(result.vapidDigest, publicVapidDigest(publicVapid));
+  assert(calls.indexOf("/actions/runs/80/attempts/1/jobs?per_page=100") < calls.indexOf("download"));
+  assert(!("payload" in result));
+});
+
+for (const [name, change, expectedError] of [
+  ["default dispatch", ({ options }) => { options.env.SMV_HANDOFF_MODE = "off"; }, /Explicit handoff/],
+  ["non-main dispatch", ({ options }) => { options.env.GITHUB_REF = "refs/heads/topic"; }, /official repository main/],
+  ["failed CI", ({ ci }) => { ci.conclusion = "failure"; }, /CI push run did not complete successfully/],
+  ["unexpected remote main", ({ responses }) => {
+    responses["/git/ref/heads/main"].object.sha = "0".repeat(40);
+  }, /current remote main/],
+  ["deployment credential present", ({ options }) => { options.env.VERCEL_TOKEN = "test"; }, /Unexpected deployment/],
+  ["unapproved VAPID key", ({ options }) => { delete options.assertVapid; }, /does not match the reviewed digest/],
+  ["wrong recipient key", ({ options }) => { delete options.assertKey; }, /Missing release artifact decryption key/],
+  ["incorrect artifact ID", ({ responses }) => { responses["/actions/artifacts/8"].id = 19; }, /Untrusted artifact/],
+]) {
+  test(`handoff rehearsal blocks ${name} before download`, async (t) => {
+    const f = rehearsal(t);
+    change(f);
+    await assert.rejects(verifyReleaseHandoff(f.options), expectedError);
+    assert(!f.calls.includes("download"));
   });
 }
 

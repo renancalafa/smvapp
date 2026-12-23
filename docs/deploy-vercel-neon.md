@@ -82,7 +82,12 @@ Confirme que ambos os digests coincidem por um canal confiável. Registre o dige
 
 Sucesso exige um deployment novo, READY, com evidência de produção e os dois aliases apontando para ele. O controlador registra falhas e referências reconhecidas, verifica os aliases mesmo após erro e não repete o upload. Resultado ambíguo exige investigação manual. Nenhuma promoção separada, rollback, exclusão ou reatribuição de alias é executada pelo controlador.
 
-A publicação do artefato, o job de produção e a entrada direta do controlador estão bloqueados por constantes. Após a revisão de implementação, valide o isolamento do contêiner e o build completo no runner Linux, depois o ZIP real e a leitura autenticada do artefato sem deploy. Uma execução de produção autorizada separadamente ainda é necessária para confirmar a aceitação do prebuilt pela CLI, os bindings efetivos, a resposta READY/produção e a transição dos aliases. O comando manual existente permanece disponível sob suas próprias salvaguardas.
+O job de deploy e a entrada direta do controlador continuam bloqueados por constantes. O workflow manual tem `handoff_rehearsal=off` por padrão. Depois de revisão, merge e autorização explícita para ensaiar, aguarde `validate` e `integration` no push do SHA exato de `main` e use duas execuções do mesmo workflow:
+
+1. Selecione `produce`, informe o SHA e deixe `build_prebuilt`, `release` e os IDs do produtor desmarcados ou vazios. O produtor confere os pins do certificado e da chave VAPID pública, cifra o pacote e publica somente o envelope CMS e o manifesto por um dia. Registre o run, a tentativa e o ID do artefato no resumo.
+2. Selecione `verify` com o mesmo SHA ainda no topo de `main` e os três IDs do produtor concluído. Deixe `build_prebuilt` e `release` desmarcados. Aprove o job no ambiente `production`. O runner revalida CI, a publicação no produtor, o ZIP, o destinatário CMS, o manifesto, o digest VAPID e a estrutura do pacote em memória. O resumo registra somente a evidência da verificação. Esse job recebe apenas o token GitHub de leitura e a chave CMS, sem Vercel CLI, token Vercel ou conexão de banco.
+
+Para rotacionar a chave VAPID pública, revise o valor de produção e o digest em `assertApprovedPublicVapid` antes do próximo ensaio. Uma execução de produção autorizada separadamente ainda é necessária para confirmar a aceitação do prebuilt pela CLI, os bindings efetivos, a resposta READY/produção e a transição dos aliases. O comando manual existente permanece disponível sob suas próprias salvaguardas.
 
 ## Segurança de banco (leia antes)
 

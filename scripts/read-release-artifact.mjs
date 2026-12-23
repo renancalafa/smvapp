@@ -48,6 +48,9 @@ export async function readReleaseArtifact({ env, commit, tree, api, download }) 
   assert(builds.length === 1 && build.run_id === runId && build.run_attempt === runAttempt &&
     build.head_sha === commit && build.status === "completed" && build.conclusion === "success",
   "Prebuilt producer job did not succeed in the selected attempt");
+  const publication = build.steps?.filter(({ name }) => name === "Publish encrypted release candidate");
+  assert(publication?.length === 1 && publication[0].conclusion === "success",
+    "Explicit producer publication did not succeed in the selected attempt");
 
   const zip = await download(artifactId, artifact.size_in_bytes);
   return { zip, expected, run, artifact };

@@ -22,6 +22,13 @@ export function publicVapidDigest(value) {
   return digest(bytes);
 }
 
+export function assertApprovedPublicVapid(value) {
+  const reviewedDigest = "0f645d0ff70e1398c2be6eb3fadc6cf4b09fc913f8035a6fb9d0dfcc8427b06a";
+  const actual = publicVapidDigest(value);
+  assert(actual === reviewedDigest, "Public VAPID key does not match the reviewed digest");
+  return actual;
+}
+
 export function readBounded(file, limit) {
   const fd = openSync(file, "r");
   try {

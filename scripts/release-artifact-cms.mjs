@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { maxPayloadBytes } from "./release-prebuilt-handoff.mjs";
 
 export const maxEncryptedPayloadBytes = maxPayloadBytes + 16 * 1024;
-// Commit the independently reviewed SHA-256 of the recipient's DER SPKI before enabling publication.
-const releaseRecipientFingerprint = null;
+// Independently reviewed SHA-256 of the dedicated recipient's DER SPKI.
+const releaseRecipientFingerprint = "aa982781f3ccd4bf0b65361d56dce31f30881e6d7a150aea76d38c4c70a524e6";
 
 function runCms(args, data, credential, openssl) {
   const workspace = mkdtempSync(join(tmpdir(), "smv-release-cms-"));

@@ -19,6 +19,8 @@ if [[ "$mode" == --validate-only ]]; then
   public_key="$(node -e 'const key = require("node:crypto").createECDH("prime256v1"); key.generateKeys(); console.log(key.getPublicKey("base64url"));')"
 else
   public_key="${SMV_RELEASE_PUBLIC_VAPID_KEY:?Approved public VAPID key is required}"
+  node --input-type=module -e 'const {assertApprovedPublicVapid} = await import(process.argv[1]); assertApprovedPublicVapid(process.argv[2]);' \
+    "$root/scripts/release-prebuilt-handoff.mjs" "$public_key"
 fi
 node --input-type=module -e 'const {publicVapidDigest} = await import(process.argv[1]); publicVapidDigest(process.argv[2]);' \
   "$root/scripts/release-prebuilt-handoff.mjs" "$public_key"
