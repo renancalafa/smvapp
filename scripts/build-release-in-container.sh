@@ -16,6 +16,18 @@ for (const origin of ["https://registry.npmjs.org/-/ping", "https://api.vercel.c
 JS
 cd /build
 tar -xf /inputs/source.tar
+# Vercel resolves open-ended engines ranges to its newest supported runtime.
+# Pin only the temporary build manifest to the reviewed container/runtime major.
+node --input-type=module <<'JS'
+import { readFileSync, writeFileSync } from "node:fs";
+const file = "package.json";
+const manifest = JSON.parse(readFileSync(file, "utf8"));
+if (!["24.x", ">=22.12.0"].includes(manifest.engines?.node)) {
+  throw new Error("Candidate Node engine declaration requires release review");
+}
+manifest.engines.node = "24.x";
+writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
+JS
 mkdir -p .vercel /tmp/smv-home /tmp/smv-global
 cat > .vercel/project.json <<'JSON'
 {

@@ -56,6 +56,8 @@ O workflow manual conserva o preflight como padrão e serializa os runs. O modo 
 
 O contêiner encaminha consultas DNS somente aos resolvedores IPv4 do runner na porta 53. O bloqueio de serviços do host continua ativo. Se o Docker não confirmar a remoção, o job falha com as regras de isolamento ainda ativas até o descarte do runner.
 
+O Vercel pode selecionar uma versão principal mais nova para intervalos abertos em `engines.node`. O build fixa `24.x` somente no manifesto temporário do contêiner e exige funções `nodejs24.x` na validação do pacote. O manifesto versionado e o lockfile permanecem intactos.
+
 O repositório é público. Arquive apenas `output.smv.cms` e `manifest.json` com retenção de um dia. O output pode conter material gerado pelo Next.js que deve permanecer privado. A embalagem usa OpenSSL CMS com AES-256-GCM e RSA-OAEP, com certificado público no build e chave privada só no ambiente `production`. O consumidor verifica o ZIP e os metadados do GitHub, decifra e verifica o digest e a estrutura antes da extração. Não use o manifesto como prova isolada da origem.
 
 Configuração manual a confirmar antes de habilitar:
