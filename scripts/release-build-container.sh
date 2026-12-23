@@ -6,7 +6,8 @@ run_release_build_container() (
   local image='docker.io/library/node@sha256:6d0f2491e51b4048eed896495be5b492622e469ccfd8f232ca01304ad639c40c'
   local bridge="smv$(openssl rand -hex 5)"
   local input_blocked=false forward_blocked=false chain_created=false network_created=false
-  local container_started=false remaining docker_config
+  local container_started=false remaining docker_config resolver
+  local -a dns_flags=()
 
   docker_config="$(mktemp -d)"
   # Ignore Docker contexts, registry credentials and proxy injection from the runner's profile.
@@ -46,6 +47,22 @@ run_release_build_container() (
   # Block host listeners and non-public targets, including cloud metadata.
   sudo -n iptables -w -I INPUT 1 -i "$bridge" -j DROP
   input_blocked=true
+  # Docker forwards DNS from the container namespace. Permit only the
+  # runner's upstream IPv4 resolvers, on the DNS port.
+  for resolver_file in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
+    [[ -r "$resolver_file" ]] || continue
+    while read -r resolver; do
+      [[ "$resolver" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && "$resolver" != 127.* ]] || continue
+      dns_flags+=(--dns "$resolver")
+      sudo -n iptables -w -A "$bridge" -d "$resolver" -p udp --dport 53 -j RETURN
+      sudo -n iptables -w -A "$bridge" -d "$resolver" -p tcp --dport 53 -j RETURN
+    done < <(awk '$1 == "nameserver" { print $2 }' "$resolver_file")
+    if (( ${#dns_flags[@]} )); then break; fi
+  done
+  if (( ${#dns_flags[@]} == 0 )); then
+    echo "No upstream IPv4 DNS resolver is available to the container." >&2
+    exit 1
+  fi
   for range in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 \
     172.16.0.0/12 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4; do
     sudo -n iptables -w -A "$bridge" -d "$range" -j DROP
@@ -58,7 +75,7 @@ run_release_build_container() (
   # Redirect untrusted output off the Actions command channel.
   container_started=true
   if ! docker run --rm --name "$bridge" --pull always --platform linux/amd64 \
-    --network "$bridge" --sysctl net.ipv6.conf.all.disable_ipv6=1 \
+    --network "$bridge" "${dns_flags[@]}" --sysctl net.ipv6.conf.all.disable_ipv6=1 \
     --user "$(id -u):$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --pids-limit 512 --init --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
     --mount "type=bind,src=$archive,dst=/inputs/source.tar,readonly" \

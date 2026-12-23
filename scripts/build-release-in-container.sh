@@ -3,6 +3,17 @@ set -euo pipefail
 
 public_key="${1:?Expected approved public VAPID key}"
 test "$(node -p 'process.versions.node.split(".")[0]')" = 24
+node --input-type=module <<'JS'
+for (const origin of ["https://registry.npmjs.org/-/ping", "https://api.vercel.com/"]) {
+  try {
+    const response = await fetch(origin, { signal: AbortSignal.timeout(10000), redirect: "manual" });
+    await response.body?.cancel();
+  } catch (error) {
+    console.error(`Build connectivity check could not reach ${origin} (${error.cause?.code ?? error.name}).`);
+    process.exit(1);
+  }
+}
+JS
 cd /build
 tar -xf /inputs/source.tar
 mkdir -p .vercel /tmp/smv-home /tmp/smv-global
