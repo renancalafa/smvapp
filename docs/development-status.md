@@ -1,0 +1,7 @@
+# Estado da entrega — 2026-12-23
+
+- **Mainline de referência:** `fc3e9e5cada508b4a006b86747554a79a238946d`. A CLI Vercel 69.2.0 fixada e seu verificador Linux estão em main.
+- **Release direto:** implementação em `cd/approval-gated-production`, para o prazo de 14/01/2027. Build e testes de dependências foram movidos para um contêiner sem credenciais. O host só empacota e cifra após a remoção do contêiner e exige um pin de destinatário revisado. A publicação do artefato, o job de produção e a execução direta do controlador permanecem bloqueados.
+- **Histórico preservado:** PR #11 contém a prova Linux do build e do empacotamento Prisma. PR #12 contém o rascunho anterior de staging. Os worktrees e o WIP de desenvolvimento permanecem separados.
+- **Pendências:** revisão, configurar o pin e o par de chaves, ensaiar o teste de isolamento e o build no runner Linux, validar a transferência cifrada e obter autorização separada para o primeiro deploy. A transição de aliases e os bindings efetivos exigem verificação após esse deploy. Consulte o [runbook](deploy-vercel-neon.md).
+- **Validação do PR de release:** o job `Prebuilt container validation` usa um runner Linux separado e uma chave pública VAPID sintética. Testa a fronteira do contêiner, executa o build completo e confere a estrutura e o empacotamento em memória. O job não acessa o ambiente `production`, não cifra e não publica artefatos.

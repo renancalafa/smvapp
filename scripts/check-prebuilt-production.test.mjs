@@ -1,0 +1,314 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { productionArgs, releaseProduction, cliVersion, prebuiltUploadCommand, verifyNativeCli } from "./release-production-prebuilt.mjs";
+
+const candidate = "a".repeat(40);
+const tree = "b".repeat(40);
+const projectId = "prj_PqybLKRI8MuSMkMuOQJIBhcZ8lQH";
+const orgId = "team_YLX0Y7AJ4v2MR6OvzLQsIFNG";
+const baselineId = "dpl_GbKTQ1rv5pF6PPmZfE6o5QPfniav";
+const baselineSha = "e40bbdf91ce62af06cf4dafe2dbb27f03b5279ef";
+const nonce = "00000000-0000-4000-8000-000000000001";
+const deploymentUrl = "https://smvapp-fixture.vercel.app";
+
+function fixture(options = {}) {
+  const calls = [];
+  let aliases = 0;
+  let runtimeReads = 0;
+  let uploads = 0;
+  const live = {
+    id: baselineId, projectId, target: "production", readyState: "READY",
+    meta: { gitCommitSha: baselineSha }, env: ["DATABASE_URL", "OTHER"],
+  };
+  const released = {
+    ...live, id: "dpl_test", url: deploymentUrl.slice(8), readySubstate: "PROMOTED", source: "cli", aliasAssigned: true,
+    meta: { smvCandidateSha: candidate, smvSourceTree: tree, smvReleaseAttempt: nonce },
+  };
+  return {
+    calls,
+    get uploads() { return uploads; },
+    input: {
+      attempt: nonce,
+      env: {
+        GITHUB_ACTIONS: "true", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_REPOSITORY: "renancalafa/smvapp", GITHUB_REPOSITORY_ID: "1403532562",
+        GITHUB_SHA: candidate, RELEASE_COMMIT_SHA: candidate, VERCEL_TOKEN: "synthetic",
+        GITHUB_WORKFLOW_SHA: candidate,
+        GITHUB_WORKFLOW_REF: "renancalafa/smvapp/.github/workflows/release-preflight.yml@refs/heads/main",
+        VERCEL_PROJECT_ID: projectId, VERCEL_ORG_ID: orgId,
+        SMV_RELEASE_REQUESTED: "true", SMV_BASELINE_ID: baselineId, SMV_BASELINE_SHA: baselineSha,
+        SMV_ALLOW_PRODUCTION_DEPLOY: "I_UNDERSTAND", ...options.env,
+      },
+      api: async (path) => {
+        calls.push(path);
+        if (path.startsWith("/v10/")) {
+          runtimeReads++;
+          return { envs: [{ id: "env_test", key: "DATABASE_URL", target: ["production"],
+            updatedAt: (options.runtimeDrift && runtimeReads > 2) ||
+              (options.finalRuntimeDrift && runtimeReads === 2) ? 2 : 1 }], ...options.runtime };
+        }
+        if (path.startsWith("/v9/")) {
+          return { id: projectId, name: "smvapp", accountId: orgId, commandForIgnoringBuildStep: "exit 0",
+            framework: "nextjs", rootDirectory: null, ...options.project };
+        }
+        if (path.endsWith("dpl_test") || path.endsWith(deploymentUrl.slice(8))) {
+          if (options.lookupFailure) throw new Error("Deployment API unavailable");
+          return { ...released, ...options.staged };
+        }
+        if (path.endsWith(".vercel.app")) {
+          aliases++;
+          if (uploads && options.aliasRequestFailure && path.includes("smvapp-orcin")) {
+            throw new Error("fixture alias request failed");
+          }
+          return { ...(uploads && !options.uploadError && !options.keepBaseline ? released : live),
+            ...(aliases === 2 ? options.secondAlias : {}),
+            ...(options.finalAliasDrift && aliases === 4 ? { id: "dpl_unexpected" } : {}),
+            ...(uploads && options.aliasDrift && path.includes("smvapp-renan") ? { id: "dpl_unexpected" } : {}) };
+        }
+        throw new Error("Unexpected API path");
+      },
+      revalidate: async () => {
+        calls.push("revalidate");
+        if (options.revalidationError) throw new Error(options.revalidationError);
+      },
+      upload: async (request) => {
+        uploads++;
+        calls.push("upload");
+        assert.deepEqual(request, { sha: candidate, tree, attempt: nonce });
+        if (options.uploadError) throw new Error(options.uploadError);
+        return { status: 0, stdout: '{"id":"dpl_test"}', ...options.upload };
+      },
+    },
+  };
+}
+
+function setup(options = {}) {
+  const f = fixture(options);
+  f.input.git = ([command, ref, object]) => {
+    if (command === "status") return options.dirty ?? "";
+    if (command === "cat-file") {
+      if (options.missingSchema && object.endsWith("schema.prisma")) throw new Error("Missing baseline object");
+      return object.endsWith("/migrations") ? "tree" : "blob";
+    }
+    if (ref === "HEAD") return candidate;
+    if (ref === "HEAD^{tree}") return tree;
+    if (ref.endsWith(options.changedPath ?? "never") && ref.startsWith(candidate)) return "d".repeat(40);
+    return "c".repeat(40);
+  };
+  return f;
+}
+
+for (const fixture of ["missing verifier", "tampered verifier", "missing launcher", "tampered launcher"]) {
+  test(`locked CLI rejects a ${fixture}`, (t) => {
+    const root = mkdtempSync(join(tmpdir(), "smv-cli-test-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const verifier = join(root, "verify.mjs");
+    const bin = join(root, "node_modules", "@vercel", "vc-native-linux-x64", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "vercel"), "fixture, never executed");
+    if (fixture === "tampered verifier") {
+      writeFileSync(verifier, "process.exit(0)");
+    } else if (fixture !== "missing verifier") {
+      copyFileSync(new URL("../tools/vercel-cli/verify.mjs", import.meta.url), verifier);
+    }
+    if (fixture !== "missing launcher") {
+      const directory = join(root, "node_modules", "vercel", "dist");
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "vc.js"), "process.exit(0)");
+    }
+    assert.throws(() => verifyNativeCli(root), /Locked Vercel CLI integrity verification failed/);
+  });
+}
+
+test("release uses only the pinned direct production prebuilt upload path", () => {
+  const args = productionArgs({ sha: candidate, tree, attempt: nonce, configDirectory: "/scratch/config" });
+  assert.equal(cliVersion, "69.2.0");
+  assert.deepEqual(args.slice(0, 6), ["deploy", "--prebuilt", "--prod", "--non-interactive", "--json", "--global-config"]);
+  assert.equal(args.includes("--env"), false);
+  assert.equal(args.includes("--token"), false);
+  assert.equal(args.includes("--build-env"), false);
+  assert.equal(args.includes("--skip-domain"), false);
+  assert(args.includes(`smvReleaseAttempt=${nonce}`));
+});
+
+test("both production aliases resolve to the exact approved release after upload", async () => {
+  const f = setup();
+  assert.deepEqual(await releaseProduction(f.input), { state: "released", id: "dpl_test", sha: candidate, tree, baselineId });
+  assert.equal(f.uploads, 1);
+  const finalChecks = f.calls.slice(f.calls.indexOf("revalidate") + 1, f.calls.indexOf("upload"));
+  assert.equal(finalChecks.filter((path) => path.endsWith(".vercel.app")).length, 2);
+  assert.equal(finalChecks.filter((path) => path.startsWith("/v10/")).length, 1);
+  assert.equal(finalChecks.length, 3);
+  assert.equal(f.calls.filter((path) => path.endsWith(".vercel.app")).length, 6);
+});
+
+for (const [name, options, error] of [
+  ["wrong branch", { env: { GITHUB_REF: "refs/heads/topic" } }, /manual dispatch/],
+  ["fork dispatch", { env: { GITHUB_REPOSITORY_ID: "1" } }, /official repository/],
+  ["unexpected controller workflow", { env: { GITHUB_WORKFLOW_REF: "other" } }, /official repository/],
+  ["no explicit staging request", { env: { SMV_RELEASE_REQUESTED: "false" } }, /Explicit production release request/],
+  ["abbreviated SHA", { env: { RELEASE_COMMIT_SHA: "aaaaaaa" } }, /exact workflow commit/],
+  ["wrong organization", { env: { VERCEL_ORG_ID: "other" } }, /identifiers/],
+  ["no approval flag", { env: { SMV_ALLOW_PRODUCTION_DEPLOY: "" } }, /I_UNDERSTAND/],
+  ["missing approved baseline", { env: { SMV_BASELINE_ID: "" } }, /independently verified production baseline/],
+  ["dirty checkout", { dirty: "?? unexpected" }, /suja/],
+  ["unexpected project settings", { project: { commandForIgnoringBuildStep: "exit 1" } }, /build-ignore/],
+  ["split aliases", { secondAlias: { id: "dpl_split" } }, /expected deployment and source/],
+  ["missing live provenance", { secondAlias: { meta: {} } }, /expected deployment and source/],
+  ["unknown runtime configuration", { runtime: { envs: [] } }, /configuration is ambiguous/],
+  ["schema bytes changed", { changedPath: "schema.prisma" }, /schema.prisma/],
+  ["migration tree changed", { changedPath: "/migrations" }, /migrations/],
+  ["missing baseline schema", { missingSchema: true }, /Missing baseline object/],
+  ["main moved after approval", { revalidationError: "stale main" }, /stale main/],
+  ["missing exact CI evidence", { revalidationError: "missing trusted CI" }, /missing trusted CI/],
+  ["live alias changed after CI revalidation", { finalAliasDrift: true }, /expected deployment and source/],
+  ["runtime metadata changed after CI revalidation", { finalRuntimeDrift: true }, /metadata changed before upload/],
+]) {
+  test(name, async () => {
+    const f = setup(options);
+    await assert.rejects(releaseProduction(f.input), error);
+    assert.equal(f.uploads, 0);
+  });
+}
+
+for (const [name, options, error] of [
+  ["CLI failure", { uploadError: "fake deployment canceled" }, /canceled/],
+  ["missing CLI deployment ID", { upload: { stdout: '{"status":"ok"}' } }, /distinct deployment ID/],
+  ["truncated JSON without complete reference", { upload: { stdout: '{"id":"dpl_test",' } }, /distinct deployment ID/],
+  ["conflicting CLI deployment identifiers", { upload: { stdout: '{"id":"dpl_test"}\n{"id":"dpl_other"}' } }, /conflicting deployment/],
+  ["unexpected runtime keys", { staged: { env: ["DATABASE_URL"] } }, /keys differ/],
+  ["production environment changed", { runtimeDrift: true }, /metadata changed after upload/],
+  ["wrong staged project", { staged: { projectId: "other" } }, /official project/],
+  ["unexpected artifact state", { staged: { readyState: "BUILDING" } }, /confirm READY/],
+  ["deployment remains staged", { staged: { readySubstate: "STAGED" } }, /production alias assignment/],
+  ["missing alias-assignment evidence", { staged: { aliasAssigned: undefined } }, /production alias assignment/],
+  ["missing uploader metadata", { staged: { meta: {} } }, /this upload attempt/],
+  ["stale upload attempt", { staged: { meta: { smvCandidateSha: candidate, smvSourceTree: tree,
+    smvReleaseAttempt: "earlier" } } }, /this upload attempt/],
+  ["production aliases moved", { aliasDrift: true }, /expected deployment and source/],
+  ["READY deployment left aliases on baseline", { keepBaseline: true }, /READY, but post-upload verification blocked/],
+]) {
+  test(name, async () => {
+    const f = setup(options);
+    await assert.rejects(releaseProduction(f.input), error);
+    assert.equal(f.uploads, 1);
+    assert.equal(f.calls.filter((path) => path.endsWith(".vercel.app")).length, 6);
+  });
+}
+
+
+test("upload command rejects artifact-controlled executable, config, or controller paths", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "smv-upload-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const candidateDirectory = join(root, "candidate");
+  const configDirectory = join(root, "config");
+  const controllerDirectory = join(root, "controller");
+  for (const dir of [candidateDirectory, configDirectory, controllerDirectory]) mkdirSync(dir);
+  const executable = join(root, "vercel");
+  const candidateFile = join(candidateDirectory, "vercel");
+  writeFileSync(executable, "trusted placeholder");
+  writeFileSync(candidateFile, "artifact placeholder");
+  const input = {
+    executable, candidateDirectory, configDirectory, controllerDirectory, sha: candidate, tree, attempt: nonce,
+    env: { VERCEL_TOKEN: "synthetic", GITHUB_TOKEN: "other", NODE_OPTIONS: "untrusted", DATABASE_URL: "private" },
+  };
+  const command = prebuiltUploadCommand(input);
+  assert.equal(command.executable, executable);
+  assert.equal(command.options.cwd, candidateDirectory);
+  assert.equal(command.options.env.VERCEL_TOKEN, "synthetic");
+  assert.equal(command.options.env.GITHUB_TOKEN, undefined);
+  assert.equal(command.options.env.NODE_OPTIONS, undefined);
+  assert.equal(command.options.env.DATABASE_URL, undefined);
+  assert(!command.args.includes("synthetic"));
+  assert.throws(() => prebuiltUploadCommand({ ...input, executable: candidateFile }), /independent/);
+  assert.throws(() => prebuiltUploadCommand({ ...input, configDirectory: candidateDirectory }), /independent/);
+  assert.throws(() => prebuiltUploadCommand({ ...input, controllerDirectory: candidateDirectory }), /independent/);
+});
+
+test("direct controller invocation is disabled even with synthetic credentials", () => {
+  const result = spawnSync(process.execPath, ["scripts/release-production-prebuilt.mjs"], {
+    encoding: "utf8", env: { VERCEL_TOKEN: "synthetic", SMV_RELEASE_REQUESTED: "true" },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /release execution is disabled/);
+});
+
+test("CLI failure is retained when an alias check also fails", async () => {
+  const f = setup({ uploadError: "fake CLI timeout", aliasRequestFailure: true });
+  await assert.rejects(releaseProduction(f.input), (error) => {
+    assert.match(error.message, /fake CLI timeout/);
+    assert.match(error.message, /Unable to verify production alias/);
+    assert.equal(error.errors.length, 2);
+    return true;
+  });
+  assert.equal(f.calls.filter((path) => path.endsWith(".vercel.app")).length, 6);
+  assert.equal(f.calls.filter((path) => path.startsWith("/v10/")).length, 3);
+});
+
+test("a nonzero exit with a complete deployment record can be verified independently", async () => {
+  const f = setup({ upload: { status: 1, stdout: '{"deployment":{"id":"dpl_test"}}\n{"truncated":',
+    stderr: "untrusted diagnostic SECRET_VALUE" } });
+  const verified = await releaseProduction(f.input);
+  assert.equal(verified.state, "released");
+  assert.equal(verified.id, "dpl_test");
+  assert.equal(verified.uploadWarning, "CLI exited with code 1.");
+  assert.equal(f.uploads, 1);
+  assert.equal(f.calls.filter((path) => path.endsWith(".vercel.app")).length, 6);
+});
+
+test("a timeout with a canonical URL recovers if the exact attempt is READY and serving both aliases", async () => {
+  const f = setup({ upload: { status: null, error: { code: "ETIMEDOUT", message: "SECRET_VALUE" }, stdout: "",
+    stderr: `Production: ${deploymentUrl}` } });
+  const verified = await releaseProduction(f.input);
+  assert.equal(verified.state, "released");
+  assert.equal(verified.uploadWarning, "CLI timed out.");
+  assert(f.calls.includes(`/v13/deployments/${deploymentUrl.slice(8)}`));
+  assert.equal(f.uploads, 1);
+});
+
+for (const [label, options, expectedState, message] of [
+  ["timeout without safe URL", { upload: { status: null, error: { code: "ETIMEDOUT" },
+    stdout: `${deploymentUrl}?token=SECRET_VALUE`, stderr: "unstructured dpl_test SECRET_VALUE" } },
+  "indeterminate", /CLI timed out.*distinct deployment ID or URL/],
+  ["nonzero exit and unavailable deployment API", { upload: { status: 1 }, lookupFailure: true },
+    "indeterminate", /CLI exited with code 1.*Deployment API unavailable/],
+  ["nonzero exit and pending deployment", { upload: { status: 1 }, staged: { readyState: "BUILDING" } },
+    "indeterminate", /CLI exited with code 1.*confirm READY/],
+  ["terminal deployment failure", { upload: { status: 1 }, staged: { readyState: "ERROR" } },
+    "failed", /CLI exited with code 1.*terminal deployment state ERROR/],
+  ["native process could not start", { upload: { status: null, stdout: "", pid: 0, error: { code: "ENOENT" } } },
+    "failed", /CLI could not start.*process did not start/],
+  ["ID and URL resolve to different deployments",
+    { upload: { stdout: '{"id":"dpl_test","url":"https://smvapp-different.vercel.app"}' } },
+    "indeterminate", /did not verify a distinct official project deployment/],
+  ["recovered deployment with post-upload alias drift", { upload: { status: 1 }, aliasDrift: true },
+    "ready", /READY, but post-upload verification blocked.*dpl_test.*CLI exited with code 1.*expected deployment/],
+]) {
+  test(label, async () => {
+    const f = setup(options);
+    await assert.rejects(releaseProduction(f.input), (error) => {
+      assert.equal(error.state, expectedState);
+      assert.match(error.message, message);
+      assert.match(error.message, /No automatic retry/);
+      assert.doesNotMatch(error.message, /SECRET_VALUE/);
+      return true;
+    });
+    assert.equal(f.uploads, 1);
+    assert.equal(f.calls.filter((path) => path.endsWith(".vercel.app")).length, 6);
+  });
+}
+
+test("both aliases are evaluated even when one request fails and the other drifts", async () => {
+  const f = setup({ upload: { status: 1 }, aliasRequestFailure: true, aliasDrift: true });
+  await assert.rejects(releaseProduction(f.input), (error) => {
+    assert.match(error.message, /CLI exited with code 1/);
+    assert.match(error.message, /Unable to verify production alias smvapp-orcin\.vercel\.app/);
+    assert.match(error.message, /smvapp-renan-calafanges-projects\.vercel\.app does not match/);
+    return true;
+  });
+  assert.equal(f.uploads, 1);
+});
