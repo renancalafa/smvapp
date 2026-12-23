@@ -8,6 +8,10 @@ O sistema será inicialmente desenvolvido especificamente para uma única pelada
 
 A aplicação deve ser prioritariamente mobile-first e utilizável como PWA em smartphones.
 
+### Runtime de produção
+
+Node.js `24.x` é o alvo aprovado para os builds de release e as funções em produção. O deployment de referência ainda reporta Node.js `26.x`. A transição para `24.x` foi aprovada como decisão técnica e a primeira entrega depende de autorização operacional separada. O [runbook de deploy](docs/deploy-vercel-neon.md) registra as verificações de runtime, bindings e recuperação.
+
 ---
 
 # 2. Perfis de usuário

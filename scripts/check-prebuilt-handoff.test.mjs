@@ -279,6 +279,14 @@ function uploaderEvidence(t) {
   return { input, responses, calls, f };
 }
 
+test("prebuilt payload requires Node 24 and rejects a Node 26 function", (t) => {
+  const f = fixture(t);
+  assert.doesNotThrow(f.pack);
+  f.config.runtime = "nodejs26.x";
+  f.write(f.functionConfig, JSON.stringify(f.config));
+  assert.throws(f.pack, /Unexpected runtime/);
+});
+
 test("function maps accept reviewed hashed runtime packages and reject unrelated Next dependencies", (t) => {
   const f = fixture(t);
   for (const mapped of [

@@ -71,7 +71,7 @@ jobs:
 
   prebuilt_container:
     name: Prebuilt container validation
-    if: github.event_name == 'pull_request' && github.head_ref == 'cd/approval-gated-production' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && (github.head_ref == 'cd/approval-gated-production' || github.head_ref == 'cd/prebuilt-activation-prep') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

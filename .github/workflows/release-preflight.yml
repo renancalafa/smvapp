@@ -45,6 +45,10 @@ on:
         description: Independently verified live deployment commit SHA
         required: false
         type: string
+      baseline_node_version:
+        description: Independently verified live baseline Node version (24.x or 26.x)
+        required: false
+        type: string
 
 permissions:
   actions: read
@@ -242,6 +246,7 @@ jobs:
           SMV_RELEASE_REQUESTED: ${{ inputs.release }}
           SMV_BASELINE_ID: ${{ inputs.baseline_id }}
           SMV_BASELINE_SHA: ${{ inputs.baseline_sha }}
+          SMV_BASELINE_NODE_VERSION: ${{ inputs.baseline_node_version }}
           SMV_RELEASE_PUBLIC_VAPID_KEY: ${{ vars.SMV_RELEASE_PUBLIC_VAPID_KEY }}
           SMV_RELEASE_ARTIFACT_KEY: ${{ secrets.SMV_RELEASE_ARTIFACT_KEY }}
           SMV_PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}

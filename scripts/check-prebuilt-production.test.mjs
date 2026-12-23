@@ -22,10 +22,13 @@ function fixture(options = {}) {
   let uploads = 0;
   const live = {
     id: baselineId, projectId, target: "production", readyState: "READY",
-    meta: { gitCommitSha: baselineSha }, env: ["DATABASE_URL", "OTHER"],
+    meta: { gitCommitSha: baselineSha }, env: ["DATABASE_URL", "OTHER", "VERCEL_GIT_COMMIT_SHA"],
+    projectSettings: { nodeVersion: "26.x" },
   };
   const released = {
     ...live, id: "dpl_test", url: deploymentUrl.slice(8), readySubstate: "PROMOTED", source: "cli", aliasAssigned: true,
+    env: ["VERCEL_URL", "OTHER", "DATABASE_URL"],
+    projectSettings: { nodeVersion: "24.x" },
     meta: { smvCandidateSha: candidate, smvSourceTree: tree, smvReleaseAttempt: nonce },
   };
   return {
@@ -41,6 +44,7 @@ function fixture(options = {}) {
         GITHUB_WORKFLOW_REF: "renancalafa/smvapp/.github/workflows/release-preflight.yml@refs/heads/main",
         VERCEL_PROJECT_ID: projectId, VERCEL_ORG_ID: orgId,
         SMV_RELEASE_REQUESTED: "true", SMV_BASELINE_ID: baselineId, SMV_BASELINE_SHA: baselineSha,
+        SMV_BASELINE_NODE_VERSION: "26.x",
         SMV_ALLOW_PRODUCTION_DEPLOY: "I_UNDERSTAND", ...options.env,
       },
       api: async (path) => {
@@ -49,11 +53,13 @@ function fixture(options = {}) {
           runtimeReads++;
           return { envs: [{ id: "env_test", key: "DATABASE_URL", target: ["production"],
             updatedAt: (options.runtimeDrift && runtimeReads > 2) ||
-              (options.finalRuntimeDrift && runtimeReads === 2) ? 2 : 1 }], ...options.runtime };
+              (options.finalRuntimeDrift && runtimeReads === 2) ? 2 : 1 },
+          { id: "other", key: "OTHER", target: ["production"], createdAt: 1 },
+          ...options.extraBindings ?? []], ...options.runtime };
         }
         if (path.startsWith("/v9/")) {
           return { id: projectId, name: "smvapp", accountId: orgId, commandForIgnoringBuildStep: "exit 0",
-            framework: "nextjs", rootDirectory: null, ...options.project };
+            framework: "nextjs", rootDirectory: null, nodeVersion: "24.x", ...options.project };
         }
         if (path.endsWith("dpl_test") || path.endsWith(deploymentUrl.slice(8))) {
           if (options.lookupFailure) throw new Error("Deployment API unavailable");
@@ -64,7 +70,7 @@ function fixture(options = {}) {
           if (uploads && options.aliasRequestFailure && path.includes("smvapp-orcin")) {
             throw new Error("fixture alias request failed");
           }
-          return { ...(uploads && !options.uploadError && !options.keepBaseline ? released : live),
+          return { ...(uploads && !options.uploadError && !options.keepBaseline ? { ...released, ...options.releasedAlias } : live),
             ...(aliases === 2 ? options.secondAlias : {}),
             ...(options.finalAliasDrift && aliases === 4 ? { id: "dpl_unexpected" } : {}),
             ...(uploads && options.aliasDrift && path.includes("smvapp-renan") ? { id: "dpl_unexpected" } : {}) };
@@ -157,6 +163,14 @@ for (const [name, options, error] of [
   ["missing approved baseline", { env: { SMV_BASELINE_ID: "" } }, /independently verified production baseline/],
   ["dirty checkout", { dirty: "?? unexpected" }, /suja/],
   ["unexpected project settings", { project: { commandForIgnoringBuildStep: "exit 1" } }, /build-ignore/],
+  ["project Node runtime drift", { project: { nodeVersion: "26.x" } }, /Official project Node version/],
+  ["missing live baseline Node version", { env: { SMV_BASELINE_NODE_VERSION: "" } }, /independently verified live baseline Node version/],
+  ["baseline does not match approved Node version", { env: { SMV_BASELINE_NODE_VERSION: "24.x" } }, /Node runtime metadata/],
+  ["missing baseline Node runtime metadata", { secondAlias: { projectSettings: {} } }, /Node runtime metadata/],
+  ["baseline missing configured binding", { secondAlias: { env: ["DATABASE_URL", "VERCEL_URL"] } }, /application keys differ/],
+  ["baseline unexplained platform-prefixed key", { secondAlias: { env: ["DATABASE_URL", "OTHER", "VERCEL_UNKNOWN"] } }, /application keys differ/],
+  ["duplicate production binding names", { extraBindings: [{ id: "duplicate", key: "OTHER", target: ["production"], createdAt: 1 }] }, /configuration is ambiguous/],
+  ["project binding shadows reviewed platform metadata", { extraBindings: [{ id: "shadow", key: "VERCEL_URL", target: ["production"], createdAt: 1 }] }, /configuration is ambiguous/],
   ["split aliases", { secondAlias: { id: "dpl_split" } }, /expected deployment and source/],
   ["missing live provenance", { secondAlias: { meta: {} } }, /expected deployment and source/],
   ["unknown runtime configuration", { runtime: { envs: [] } }, /configuration is ambiguous/],
@@ -181,6 +195,10 @@ for (const [name, options, error] of [
   ["truncated JSON without complete reference", { upload: { stdout: '{"id":"dpl_test",' } }, /distinct deployment ID/],
   ["conflicting CLI deployment identifiers", { upload: { stdout: '{"id":"dpl_test"}\n{"id":"dpl_other"}' } }, /conflicting deployment/],
   ["unexpected runtime keys", { staged: { env: ["DATABASE_URL"] } }, /keys differ/],
+  ["duplicated runtime key", { staged: { env: ["DATABASE_URL", "OTHER", "OTHER"] } }, /missing or ambiguous/],
+  ["unreviewed new deployment runtime key", { staged: { env: ["DATABASE_URL", "OTHER", "VERCEL_UNKNOWN"] } }, /application keys differ/],
+  ["unexpected deployed Node runtime", { staged: { projectSettings: { nodeVersion: "26.x" } } }, /Node runtime metadata/],
+  ["unexpected Node runtime reported through a production alias", { releasedAlias: { projectSettings: { nodeVersion: "26.x" } } }, /Node runtime metadata/],
   ["production environment changed", { runtimeDrift: true }, /metadata changed after upload/],
   ["wrong staged project", { staged: { projectId: "other" } }, /official project/],
   ["unexpected artifact state", { staged: { readyState: "BUILDING" } }, /confirm READY/],

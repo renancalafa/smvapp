@@ -8,6 +8,7 @@ import { githubReleaseApi, readReleaseArtifact, verifyReleaseDispatch } from "./
 import { extractVerifiedPayload } from "./release-prebuilt-payload.mjs";
 import { deploymentHost, deploymentIdPattern, readUploadResult } from "./release-upload-result.mjs";
 import { assertReleasePrivateKey, decryptReleasePayload } from "./release-artifact-cms.mjs";
+import { readRuntimeInventory, releaseNodeVersion, verifyDeploymentRuntime } from "./release-runtime-evidence.mjs";
 import {
   OFFICIAL_VERCEL_PROJECT_ID, OFFICIAL_VERCEL_PROJECT_NAME, runDeployPreflight,
 } from "../src/domain/deploy/production-deploy-safety.ts";
@@ -28,14 +29,6 @@ function productionDeployment(deployment) {
     deployment.target === "production" && deployment.readyState === "READY",
   "Vercel did not identify a READY production deployment for the official project.");
   return deployment;
-}
-
-function runtimeKeys(deployment) {
-  const keys = deployment.env;
-  requireEvidence(Array.isArray(keys) && keys.includes("DATABASE_URL") &&
-    keys.every((key) => typeof key === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) &&
-    new Set(keys).size === keys.length, "Production runtime key evidence is missing or ambiguous.");
-  return [...keys].sort().join("\n");
 }
 
 export function productionArgs({ sha, tree, attempt, configDirectory }) {
@@ -80,8 +73,16 @@ export async function releaseProduction({ env, git, api, revalidate, upload, att
     project.accountId === orgId && project.commandForIgnoringBuildStep === "exit 0" &&
     !project.rootDirectory && project.framework === "nextjs",
   "Official project, owner, build-ignore setting, or application root could not be verified.");
+  requireEvidence(project.nodeVersion === releaseNodeVersion, "Official project Node version does not match the prebuilt runtime.");
+  const baselineNodeVersion = env.SMV_BASELINE_NODE_VERSION;
+  requireEvidence([releaseNodeVersion, "26.x"].includes(baselineNodeVersion),
+    "Supply the independently verified live baseline Node version.");
 
-  const checkAliases = async (target, expectedKeys) => {
+  const readRuntime = async () => readRuntimeInventory(
+    await api(`/v10/projects/${OFFICIAL_VERCEL_PROJECT_ID}/env?decrypt=false`),
+  );
+  const { keys: applicationKeys, revision: runtimeRevision } = await readRuntime();
+  const checkAliases = async (target, nodeVersion) => {
     const results = await Promise.allSettled(aliases.map(async (alias) => {
       let deployment;
       try {
@@ -96,31 +97,18 @@ export async function releaseProduction({ env, git, api, revalidate, upload, att
         sourceShas.every((value) => value === target.sha) &&
         (sourceTree === undefined ? !deployment.meta?.smvCandidateSha : sourceTree === target.tree),
       `Production alias ${alias} does not match the expected deployment and source.`);
-      const keys = runtimeKeys(deployment);
-      requireEvidence(expectedKeys === undefined || keys === expectedKeys,
-        `Runtime key evidence changed for production alias ${alias}.`);
-      return keys;
+      try {
+        verifyDeploymentRuntime(deployment, applicationKeys, nodeVersion);
+      } catch (error) {
+        throw new Error(`${alias}: ${error.message}`);
+      }
     }));
     const errors = results.filter(({ status }) => status === "rejected").map(({ reason }) => reason);
     if (errors.length) throw new AggregateError(errors, errors.map(({ message }) => message).join(" "));
-    requireEvidence(results[0].value === results[1].value, "Production aliases report different runtime environment keys.");
-    return results[0].value;
   };
 
-  async function readRuntimeRevision() {
-    const response = await api(`/v10/projects/${OFFICIAL_VERCEL_PROJECT_ID}/env?decrypt=false`);
-    requireEvidence(Array.isArray(response.envs) && !response.pagination?.next,
-      "Production environment metadata is unavailable or incomplete.");
-    const entries = response.envs.filter(({ target }) => Array.isArray(target) && target.includes("production"));
-    requireEvidence(entries.filter(({ key }) => key === "DATABASE_URL").length === 1 &&
-      entries.every(({ id, key, updatedAt, createdAt }) => typeof id === "string" && typeof key === "string" &&
-        Number.isFinite(updatedAt ?? createdAt)), "Production environment configuration is ambiguous.");
-    return entries.map(({ key, id, updatedAt, createdAt }) => JSON.stringify([key, id, updatedAt ?? createdAt])).sort().join("\n");
-  }
-
   const baselineTarget = { ...baseline, tree: baselineTree };
-  const liveRuntimeKeys = await checkAliases(baselineTarget);
-  const runtimeRevision = await readRuntimeRevision();
+  await checkAliases(baselineTarget, baselineNodeVersion);
   for (const [path, type] of [["prisma/schema.prisma", "blob"], ["prisma/migrations", "tree"]]) {
     const oldObject = `${baseline.sha}:${path}`;
     const newObject = `${sha}:${path}`;
@@ -130,8 +118,8 @@ export async function releaseProduction({ env, git, api, revalidate, upload, att
   }
   await revalidate();
   await Promise.all([
-    checkAliases(baselineTarget, liveRuntimeKeys),
-    readRuntimeRevision().then((revision) => requireEvidence(revision === runtimeRevision,
+    checkAliases(baselineTarget, baselineNodeVersion),
+    readRuntime().then(({ revision }) => requireEvidence(revision === runtimeRevision,
       "Production environment metadata changed before upload.")),
   ]);
 
@@ -166,8 +154,7 @@ export async function releaseProduction({ env, git, api, revalidate, upload, att
     requireEvidence(deployment.readyState === "READY", "Vercel did not confirm READY for this upload attempt.");
     requireEvidence(deployment.readySubstate === "PROMOTED" && deployment.aliasAssigned === true,
       "Vercel did not confirm production alias assignment for this upload attempt.");
-    requireEvidence(runtimeKeys(deployment) === liveRuntimeKeys,
-      "Deployment runtime environment keys differ from the approved production baseline.");
+    verifyDeploymentRuntime(deployment, applicationKeys, releaseNodeVersion);
     state = "ready";
     verified = { id: deployment.id, sha, tree, baselineId: baseline.id,
       ...(cliIssue ? { uploadWarning: cliIssue.message } : {}) };
@@ -175,8 +162,8 @@ export async function releaseProduction({ env, git, api, revalidate, upload, att
     failure = error;
   }
   const checks = await Promise.allSettled([
-    checkAliases(verified ?? baselineTarget, liveRuntimeKeys),
-    readRuntimeRevision().then((revision) => requireEvidence(revision === runtimeRevision, "Production environment metadata changed after upload.")),
+    checkAliases(verified ?? baselineTarget, verified ? releaseNodeVersion : baselineNodeVersion),
+    readRuntime().then(({ revision }) => requireEvidence(revision === runtimeRevision, "Production environment metadata changed after upload.")),
   ]);
   const errors = checks.filter(({ status }) => status === "rejected").map(({ reason }) => reason);
   if (failure || errors.length) {
