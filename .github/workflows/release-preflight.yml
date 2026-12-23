@@ -7,13 +7,51 @@ on:
         description: Full commit SHA at the tip of main
         required: true
         type: string
+      build_prebuilt:
+        description: Build and verify prebuilt output without Vercel credentials
+        required: false
+        type: boolean
+        default: false
+      handoff_rehearsal:
+        description: Encrypted artifact rehearsal with separate producer and verifier dispatches
+        type: choice
+        default: 'off'
+        options:
+          - 'off'
+          - produce
+          - verify
+      release:
+        description: Request direct production release (currently disabled)
+        required: false
+        type: boolean
+        default: false
+      producer_run_id:
+        description: Completed prebuilt workflow run ID
+        required: false
+        type: string
+      producer_run_attempt:
+        description: Completed prebuilt workflow run attempt
+        required: false
+        type: string
+      artifact_id:
+        description: GitHub artifact ID selected from the producer run
+        required: false
+        type: string
+      baseline_id:
+        description: Independently verified live Vercel deployment ID
+        required: false
+        type: string
+      baseline_sha:
+        description: Independently verified live deployment commit SHA
+        required: false
+        type: string
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: release-preflight
+  group: smv-production-release
   cancel-in-progress: false
 
 jobs:
@@ -22,11 +60,29 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Require main
+        env:
+          HANDOFF_MODE: ${{ inputs.handoff_rehearsal }}
+          BUILD_PREBUILT: ${{ inputs.build_prebuilt }}
+          RELEASE_REQUESTED: ${{ inputs.release }}
+          PRODUCER_RUN: ${{ inputs.producer_run_id }}
+          PRODUCER_ATTEMPT: ${{ inputs.producer_run_attempt }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
         run: |
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
             echo "Release preflight must run on refs/heads/main." >&2
             exit 1
           fi
+          case "$HANDOFF_MODE" in
+            ''|off) ;;
+            produce)
+              test "$RELEASE_REQUESTED" = false && test "$BUILD_PREBUILT" = false &&
+                test -z "$PRODUCER_RUN$PRODUCER_ATTEMPT$ARTIFACT_ID" || exit 1 ;;
+            verify)
+              test "$RELEASE_REQUESTED" = false && test "$BUILD_PREBUILT" = false &&
+                [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]*$ && "$PRODUCER_ATTEMPT" =~ ^[1-9][0-9]*$ &&
+                   "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1 ;;
+            *) exit 1 ;;
+          esac
 
       - name: Check out workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,3 +101,154 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
         run: node scripts/check-release-preflight.mjs
+
+  prebuilt:
+    if: ${{ (inputs.build_prebuilt || inputs.handoff_rehearsal == 'produce') && !inputs.release && github.repository_id == '1403532562' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Revalidate exact source and CI evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: node scripts/check-release-preflight.mjs
+
+      - name: Install locked Vercel CLI without lifecycle scripts
+        working-directory: tools/vercel-cli
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build, inspect, and encrypt prebuilt output
+        id: package
+        shell: bash
+        env:
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+          SMV_RELEASE_PUBLIC_VAPID_KEY: ${{ vars.SMV_RELEASE_PUBLIC_VAPID_KEY }}
+          SMV_RELEASE_ARTIFACT_CERT: ${{ vars.SMV_RELEASE_ARTIFACT_CERT }}
+        run: bash scripts/build-release-prebuilt.sh "$RELEASE_COMMIT_SHA"
+
+      - name: Publish encrypted release candidate
+        if: ${{ inputs.handoff_rehearsal == 'produce' && !inputs.build_prebuilt && !inputs.release && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        id: artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: smv-prebuilt-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 1
+          archive: true
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ${{ steps.package.outputs.package }}/output.smv.cms
+            ${{ steps.package.outputs.package }}/manifest.json
+
+      - name: Record artifact selection
+        if: ${{ steps.artifact.outcome == 'success' && inputs.handoff_rehearsal == 'produce' }}
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+        run: |
+          printf 'Producer run %s, attempt %s, artifact ID %s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
+
+  verify_handoff:
+    if: ${{ inputs.handoff_rehearsal == 'verify' && !inputs.build_prebuilt && !inputs.release && github.repository_id == '1403532562' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    needs: preflight
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out exact workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify encrypted handoff in memory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+          SMV_HANDOFF_MODE: ${{ inputs.handoff_rehearsal }}
+          SMV_RELEASE_PUBLIC_VAPID_KEY: ${{ vars.SMV_RELEASE_PUBLIC_VAPID_KEY }}
+          SMV_RELEASE_ARTIFACT_KEY: ${{ secrets.SMV_RELEASE_ARTIFACT_KEY }}
+          SMV_PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}
+          SMV_PRODUCER_RUN_ATTEMPT: ${{ inputs.producer_run_attempt }}
+          SMV_PREBUILT_ARTIFACT_ID: ${{ inputs.artifact_id }}
+        run: node scripts/verify-release-handoff.mjs
+
+  production_release:
+    # Hard-disabled until reviewed and explicitly authorized.
+    if: ${{ false }}
+    needs: preflight
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out approved workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Revalidate approved source and CI evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: node scripts/check-release-preflight.mjs
+
+      # Only the reviewed toolchain is installed on this fresh runner.
+      - name: Prepare locked Vercel CLI without credentials
+        env:
+          VERCEL_TELEMETRY_DISABLED: '1'
+        run: |
+          test "$(uname -sm)" = 'Linux x86_64'
+          toolchain="$RUNNER_TEMP/smv-vercel-cli"
+          mkdir "$toolchain"
+          cp tools/vercel-cli/{package.json,package-lock.json,verify.mjs} "$toolchain/"
+          cd "$toolchain"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node verify.mjs
+          native_version="$(./node_modules/@vercel/vc-native-linux-x64/bin/vercel --version)"
+          printf '%s\n' "$native_version"
+          grep -Fxq '69.2.0' <<< "$native_version"
+
+      - name: Verify and release approved prebuilt output
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
+          SMV_RELEASE_REQUESTED: ${{ inputs.release }}
+          SMV_BASELINE_ID: ${{ inputs.baseline_id }}
+          SMV_BASELINE_SHA: ${{ inputs.baseline_sha }}
+          SMV_RELEASE_PUBLIC_VAPID_KEY: ${{ vars.SMV_RELEASE_PUBLIC_VAPID_KEY }}
+          SMV_RELEASE_ARTIFACT_KEY: ${{ secrets.SMV_RELEASE_ARTIFACT_KEY }}
+          SMV_PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}
+          SMV_PRODUCER_RUN_ATTEMPT: ${{ inputs.producer_run_attempt }}
+          SMV_PREBUILT_ARTIFACT_ID: ${{ inputs.artifact_id }}
+          SMV_ALLOW_PRODUCTION_DEPLOY: I_UNDERSTAND
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+        run: node scripts/release-production-prebuilt.mjs

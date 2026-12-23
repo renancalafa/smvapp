@@ -50,6 +50,45 @@ e compare a árvore `prisma/migrations` e o arquivo `prisma/schema.prisma` com o
 Bloqueie staging se a referência ativa for desconhecida ou houver divergência.
 Migrations de produção seguem o procedimento humano e separado deste runbook.
 
+### Release prebuilt com aprovação (execução desativada)
+
+O workflow manual conserva o preflight como padrão e serializa os runs. O modo `build_prebuilt` confere o SHA no topo de `main`, os jobs `validate` e `integration` e a CLI fixada. Instalação, build e testes que carregam dependências da aplicação executam em contêiner Linux sem credenciais, com URL inerte e chave VAPID pública. A imagem Node 24 x64 é fixada por digest. O contêiner recebe o snapshot Git, a CLI e os scripts de build e inspeção em montagens somente leitura. Somente o diretório dedicado de saída tem escrita no host. O contêiner não recebe o checkout, o socket Docker ou controles do runner. A rede usa bridge própria, bloqueio de acesso ao host e destinos privados, IPv6 desativado e saída HTTPS para downloads públicos. A saída textual do contêiner fica fora do canal de comandos do Actions. O host só valida a estrutura, empacota e cifra depois que o contêiner é removido. O isolamento depende do Docker e do kernel do runner.
+
+O contêiner encaminha consultas DNS somente aos resolvedores IPv4 do runner na porta 53. O bloqueio de serviços do host continua ativo. Se o Docker não confirmar a remoção, o job falha com as regras de isolamento ainda ativas até o descarte do runner.
+
+O Vercel pode selecionar uma versão principal mais nova para intervalos abertos em `engines.node`. O build fixa `24.x` somente no manifesto temporário do contêiner e exige funções `nodejs24.x` na validação do pacote. O manifesto versionado e o lockfile permanecem intactos.
+
+O repositório é público. Arquive apenas `output.smv.cms` e `manifest.json` com retenção de um dia. O output pode conter material gerado pelo Next.js que deve permanecer privado. A embalagem usa OpenSSL CMS com AES-256-GCM e RSA-OAEP, com certificado público no build e chave privada só no ambiente `production`. O consumidor verifica o ZIP e os metadados do GitHub, decifra e verifica o digest e a estrutura antes da extração. Não use o manifesto como prova isolada da origem.
+
+Configuração manual a confirmar antes de habilitar:
+
+- Variáveis de repositório `SMV_RELEASE_PUBLIC_VAPID_KEY` e `SMV_RELEASE_ARTIFACT_CERT`. A primeira deve ser a chave pública já aprovada para o runtime. A segunda contém somente o certificado público do destinatário descrito abaixo.
+- Ambiente `production` restrito a `main`, com revisão obrigatória e sem bypass administrativo. Mantenha `VERCEL_PROJECT_ID` e `VERCEL_ORG_ID` apontando para o projeto aprovado. Após revisão e autorização separadas, forneça `SMV_RELEASE_ARTIFACT_KEY` em PEM PKCS#8 e o token Vercel de curta duração limitado ao projeto. A autoaprovação não protege contra mudanças autoaprovadas no controlador.
+- Registre o ID e o SHA do deployment atualmente servido nos dois aliases, obtidos independentemente. A segunda execução usa o mesmo SHA candidato, o run produtor concluído, a tentativa, o ID do artefato e o baseline aprovado. Aguarde a aprovação nessa execução. Não use o deploy manual fora do workflow ao mesmo tempo.
+
+O job aprovado usa outro runner, reinstala e verifica a CLI, revalida main e a CI e exige igualdade do schema e da árvore de migrations com o baseline. Se houver diferença, siga o procedimento humano de migrations em separado. As últimas consultas antes do comando fixo `deploy --prebuilt --prod` verificam os dois aliases e a revisão dos metadados de runtime. As consultas e o deploy ainda são operações separadas. O job não instala dependências da aplicação nem executa seus artefatos. A CLI não recebe a chave de decifragem, o token do GitHub ou variáveis de banco.
+
+#### Certificado do artefato
+
+Em um diretório privado fora do repositório, com OpenSSL 3, gere um destinatário dedicado e obtenha o SHA-256 do SPKI em DER:
+
+```cmd
+openssl req -x509 -newkey rsa:3072 -noenc -sha256 -days 365 -subj "/CN=SMV Release Artifact" -keyout recipient.key -out recipient.pem
+openssl x509 -in recipient.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256
+openssl pkey -in recipient.key -pubout -outform DER | openssl dgst -sha256
+```
+
+Confirme que ambos os digests coincidem por um canal confiável. Registre o digest revisado, em hexadecimal minúsculo, em `releaseRecipientFingerprint` em `scripts/release-artifact-cms.mjs`. A ausência do pin bloqueia o uso. Configure o PEM público em `SMV_RELEASE_ARTIFACT_CERT` e o PEM privado PKCS#8 somente no secret `SMV_RELEASE_ARTIFACT_KEY` do ambiente protegido. Proteja a cópia local da chave privada. A cifra valida o pin antes de chamar OpenSSL, e o consumidor confere a chave privada contra o mesmo pin antes de consultar ou decifrar o artefato. Para rotacionar, mantenha publicação e execução bloqueadas, gere outro par, revise o novo pin, substitua o certificado e o secret e use somente artefatos de novas execuções após a troca.
+
+Sucesso exige um deployment novo, READY, com evidência de produção e os dois aliases apontando para ele. O controlador registra falhas e referências reconhecidas, verifica os aliases mesmo após erro e não repete o upload. Resultado ambíguo exige investigação manual. Nenhuma promoção separada, rollback, exclusão ou reatribuição de alias é executada pelo controlador.
+
+O job de deploy e a entrada direta do controlador continuam bloqueados por constantes. O workflow manual tem `handoff_rehearsal=off` por padrão. Depois de revisão, merge e autorização explícita para ensaiar, aguarde `validate` e `integration` no push do SHA exato de `main` e use duas execuções do mesmo workflow:
+
+1. Selecione `produce`, informe o SHA e deixe `build_prebuilt`, `release` e os IDs do produtor desmarcados ou vazios. O produtor confere os pins do certificado e da chave VAPID pública, cifra o pacote e publica somente o envelope CMS e o manifesto por um dia. Registre o run, a tentativa e o ID do artefato no resumo.
+2. Selecione `verify` com o mesmo SHA ainda no topo de `main` e os três IDs do produtor concluído. Deixe `build_prebuilt` e `release` desmarcados. Aprove o job no ambiente `production`. O runner revalida CI, a publicação no produtor, o ZIP, o destinatário CMS, o manifesto, o digest VAPID e a estrutura do pacote em memória. O resumo registra somente a evidência da verificação. Esse job recebe apenas o token GitHub de leitura e a chave CMS, sem Vercel CLI, token Vercel ou conexão de banco.
+
+Para rotacionar a chave VAPID pública, revise o valor de produção e o digest em `assertApprovedPublicVapid` antes do próximo ensaio. Uma execução de produção autorizada separadamente ainda é necessária para confirmar a aceitação do prebuilt pela CLI, os bindings efetivos, a resposta READY/produção e a transição dos aliases. O comando manual existente permanece disponível sob suas próprias salvaguardas.
+
 ## Segurança de banco (leia antes)
 
 - O `.env` **local** deve conter **somente** conexões loopback/`pelada_dev`. Nunca copie `DATABASE_URL`/`DIRECT_URL` de produção para desenvolvimento.

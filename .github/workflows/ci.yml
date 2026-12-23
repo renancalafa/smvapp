@@ -42,6 +42,7 @@ jobs:
           npm run check:push-client
           npm run check:sw-push
           npm run check:deploy-production-preflight
+          node --test scripts/check-prebuilt-production.test.mjs scripts/check-prebuilt-handoff.test.mjs
 
       - name: Check official Rotativos formation and borrowing
         run: npx --no-install tsx scripts/check-official-rotativos.ts
@@ -67,6 +68,36 @@ jobs:
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:1/pelada_dev
         run: npm run build
+
+  prebuilt_container:
+    name: Prebuilt container validation
+    if: github.event_name == 'pull_request' && github.head_ref == 'cd/approval-gated-production' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install locked Vercel CLI without lifecycle scripts
+        working-directory: tools/vercel-cli
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Check release build container isolation
+        run: bash scripts/check-prebuilt-container.sh
+
+      - name: Build and inspect prebuilt output without publishing
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/build-release-prebuilt.sh "$CANDIDATE_SHA" --validate-only
 
   integration:
     runs-on: ubuntu-latest
