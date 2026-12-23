@@ -67,10 +67,10 @@ export function packagePrebuilt(buildRoot, identity) {
       return copyMappedSource(actual, `output/${canonical}`);
     }
     safePath(source);
-    assert(allowedSource.test(source), "Unexpected mapped source path");
+    assert(allowedSource.test(source), `Unexpected mapped source path: ${source.slice(0, 240)}`);
     const actual = resolveInside(root, join(root, source));
     const canonical = safePath(toPosix(relative(root, actual)));
-    assert(allowedSource.test(canonical), "Unexpected resolved mapped source path");
+    assert(allowedSource.test(canonical), `Unexpected resolved mapped source path: ${canonical.slice(0, 240)}`);
     return copyMappedSource(actual, canonical);
   }
   function visit(file, name) {
