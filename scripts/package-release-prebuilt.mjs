@@ -14,6 +14,8 @@ const payloadRoots = new Set(["config.json", "functions", "static", "prerenders"
 // Builder logs and build bookkeeping are outside the deployment payload.
 const omittedRoots = new Set(["builds.json", "diagnostics"]);
 const allowedSource = /^(?:(?:\.next\/server|node_modules|src\/generated\/prisma)\/.+|\.next\/(?:BUILD_ID|package\.json|[a-z-]+-manifest\.json|required-server-files\.json)|package\.json)$/;
+const mappedPrismaClient = /^\.next\/node_modules\/@prisma\/client-[a-f0-9]{16}(?:\/.+)?$/;
+const isAllowedSource = (source) => allowedSource.test(source) || mappedPrismaClient.test(source);
 
 function resolveInside(root, file) {
   const actual = realpathSync(file);
@@ -67,10 +69,10 @@ export function packagePrebuilt(buildRoot, identity) {
       return copyMappedSource(actual, `output/${canonical}`);
     }
     safePath(source);
-    assert(allowedSource.test(source), `Unexpected mapped source path: ${source.slice(0, 240)}`);
+    assert(isAllowedSource(source), `Unexpected mapped source path: ${source.slice(0, 240)}`);
     const actual = resolveInside(root, join(root, source));
     const canonical = safePath(toPosix(relative(root, actual)));
-    assert(allowedSource.test(canonical), `Unexpected resolved mapped source path: ${canonical.slice(0, 240)}`);
+    assert(isAllowedSource(canonical), `Unexpected resolved mapped source path: ${canonical.slice(0, 240)}`);
     return copyMappedSource(actual, canonical);
   }
   function visit(file, name) {

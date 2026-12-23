@@ -277,6 +277,21 @@ function uploaderEvidence(t) {
   return { input, responses, calls, f };
 }
 
+test("function maps accept the hashed Turbopack Prisma client and reject unrelated Next dependencies", (t) => {
+  const f = fixture(t);
+  const mapped = ".next/node_modules/@prisma/client-2c3a283f134fdcb6";
+  f.write(mapped + "/package.json", "{}");
+  f.config.filePathMap[mapped] = mapped;
+  f.config.filePathMap[mapped + "/package.json"] = mapped + "/package.json";
+  f.write(f.functionConfig, JSON.stringify(f.config));
+  assert.doesNotThrow(f.pack);
+
+  f.config.filePathMap["unexpected.js"] = ".next/node_modules/unreviewed/index.js";
+  f.write(".next/node_modules/unreviewed/index.js", "");
+  f.write(f.functionConfig, JSON.stringify(f.config));
+  assert.throws(f.pack, /Unexpected mapped source path/);
+});
+
 test("uploader selects artifact through authenticated metadata and verifies the same ZIP", async (t) => {
   const { input, calls, f } = uploaderEvidence(t);
   const selected = await readReleaseArtifact(input);
