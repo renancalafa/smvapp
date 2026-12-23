@@ -4,7 +4,10 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { productionArgs, releaseProduction, cliVersion, prebuiltUploadCommand, verifyNativeCli } from "./release-production-prebuilt.mjs";
+import {
+  productionArgs, releaseProduction, cliVersion, prebuiltUploadCommand, verifyNativeCli, verifyActiveProductionRun,
+} from "./release-production-prebuilt.mjs";
+import { workflowPath } from "./release-prebuilt-handoff.mjs";
 
 const candidate = "a".repeat(40);
 const tree = "b".repeat(40);
@@ -38,12 +41,14 @@ function fixture(options = {}) {
       attempt: nonce,
       env: {
         GITHUB_ACTIONS: "true", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_REF_PROTECTED: "true", GITHUB_JOB: "production_release", GITHUB_RUN_ID: "50", GITHUB_RUN_ATTEMPT: "2",
         GITHUB_REPOSITORY: "renancalafa/smvapp", GITHUB_REPOSITORY_ID: "1403532562",
         GITHUB_SHA: candidate, RELEASE_COMMIT_SHA: candidate, VERCEL_TOKEN: "synthetic",
         GITHUB_WORKFLOW_SHA: candidate,
         GITHUB_WORKFLOW_REF: "renancalafa/smvapp/.github/workflows/release-preflight.yml@refs/heads/main",
         VERCEL_PROJECT_ID: projectId, VERCEL_ORG_ID: orgId,
         SMV_RELEASE_REQUESTED: "true", SMV_BASELINE_ID: baselineId, SMV_BASELINE_SHA: baselineSha,
+        SMV_BUILD_PREBUILT: "false", SMV_HANDOFF_MODE: "off",
         SMV_BASELINE_NODE_VERSION: "26.x",
         SMV_ALLOW_PRODUCTION_DEPLOY: "I_UNDERSTAND", ...options.env,
       },
@@ -156,7 +161,12 @@ for (const [name, options, error] of [
   ["wrong branch", { env: { GITHUB_REF: "refs/heads/topic" } }, /manual dispatch/],
   ["fork dispatch", { env: { GITHUB_REPOSITORY_ID: "1" } }, /official repository/],
   ["unexpected controller workflow", { env: { GITHUB_WORKFLOW_REF: "other" } }, /official repository/],
-  ["no explicit staging request", { env: { SMV_RELEASE_REQUESTED: "false" } }, /Explicit production release request/],
+  ["default dispatch has no release opt-in", { env: { SMV_RELEASE_REQUESTED: "false" } }, /Explicit production release request/],
+  ["push cannot release", { env: { GITHUB_EVENT_NAME: "push" } }, /manual dispatch/],
+  ["unprotected main cannot release", { env: { GITHUB_REF_PROTECTED: "false" } }, /protected main/],
+  ["preflight job cannot release", { env: { GITHUB_JOB: "preflight" } }, /production_release job/],
+  ["rehearsal cannot release", { env: { SMV_HANDOFF_MODE: "verify" } }, /cannot build or run a handoff rehearsal/],
+  ["build cannot release", { env: { SMV_BUILD_PREBUILT: "true" } }, /cannot build or run a handoff rehearsal/],
   ["abbreviated SHA", { env: { RELEASE_COMMIT_SHA: "aaaaaaa" } }, /exact workflow commit/],
   ["wrong organization", { env: { VERCEL_ORG_ID: "other" } }, /identifiers/],
   ["no approval flag", { env: { SMV_ALLOW_PRODUCTION_DEPLOY: "" } }, /I_UNDERSTAND/],
@@ -247,13 +257,57 @@ test("upload command rejects artifact-controlled executable, config, or controll
   assert.throws(() => prebuiltUploadCommand({ ...input, controllerDirectory: candidateDirectory }), /independent/);
 });
 
-test("direct controller invocation is disabled even with synthetic credentials", () => {
+test("direct controller invocation is denied even with explicit opt-in and synthetic credentials", () => {
   const result = spawnSync(process.execPath, ["scripts/release-production-prebuilt.mjs"], {
     encoding: "utf8", env: { VERCEL_TOKEN: "synthetic", SMV_RELEASE_REQUESTED: "true" },
   });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /release execution is disabled/);
+  assert.match(result.stderr, /manual dispatch.*official repository main/);
 });
+
+function activeRun() {
+  const { env } = setup().input;
+  const repositoryId = Number(env.GITHUB_REPOSITORY_ID);
+  const workflow = { id: 70, path: workflowPath, state: "active" };
+  const run = { id: 50, run_attempt: 2, workflow_id: workflow.id, path: workflowPath,
+    event: "workflow_dispatch", head_branch: "main", head_sha: candidate, status: "in_progress",
+    repository: { id: repositoryId }, head_repository: { id: repositoryId } };
+  const job = { name: "production_release", run_id: 50, run_attempt: 2, head_sha: candidate, status: "in_progress" };
+  const jobs = { jobs: [job], total_count: 1 };
+  const responses = new Map([
+    ["/actions/workflows/release-preflight.yml", workflow], ["/actions/runs/50", run],
+    ["/actions/runs/50/attempts/2/jobs?per_page=100", jobs],
+  ]);
+  const api = async (path) => {
+    assert(responses.has(path));
+    return responses.get(path);
+  };
+  return { env, workflow, run, job, jobs, api };
+}
+
+test("authenticated metadata verifies the running production job for the exact dispatch and attempt", async () => {
+  const { env, api } = activeRun();
+  await verifyActiveProductionRun(env, api);
+});
+
+for (const [name, alter, error] of [
+  ["missing run ID", ({ env }) => { delete env.GITHUB_RUN_ID; }, /Missing active production job identity/],
+  ["different workflow", ({ run }) => { run.workflow_id = 71; }, /active official production workflow run/],
+  ["stale attempt", ({ run }) => { run.run_attempt = 1; }, /active official production workflow run/],
+  ["different commit", ({ run }) => { run.head_sha = "d".repeat(40); }, /active official production workflow run/],
+  ["run from a fork", ({ run }) => { run.head_repository.id = 1; }, /active official production workflow run/],
+  ["completed run", ({ run }) => { run.status = "completed"; }, /active official production workflow run/],
+  ["job awaiting approval", ({ job }) => { job.status = "waiting"; }, /running production_release job/],
+  ["skipped job", ({ job }) => { job.status = "completed"; job.conclusion = "skipped"; }, /running production_release job/],
+  ["duplicate production job", ({ jobs, job }) => { jobs.jobs.push(job); jobs.total_count++; }, /running production_release job/],
+  ["incomplete job evidence", ({ jobs }) => { jobs.total_count++; }, /job evidence is incomplete/],
+]) {
+  test(`production entry guard rejects ${name}`, async () => {
+    const f = activeRun();
+    alter(f);
+    await assert.rejects(verifyActiveProductionRun(f.env, f.api), error);
+  });
+}
 
 test("CLI failure is retained when an alias check also fails", async () => {
   const f = setup({ uploadError: "fake CLI timeout", aliasRequestFailure: true });

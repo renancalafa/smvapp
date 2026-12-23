@@ -21,7 +21,7 @@ on:
           - produce
           - verify
       release:
-        description: Request direct production release (currently disabled)
+        description: Request a direct production release subject to environment approval
         required: false
         type: boolean
         default: false
@@ -71,10 +71,23 @@ jobs:
           PRODUCER_RUN: ${{ inputs.producer_run_id }}
           PRODUCER_ATTEMPT: ${{ inputs.producer_run_attempt }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
+          BASELINE_ID: ${{ inputs.baseline_id }}
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+          BASELINE_NODE: ${{ inputs.baseline_node_version }}
         run: |
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
             echo "Release preflight must run on refs/heads/main." >&2
             exit 1
+          fi
+          if [[ "$RELEASE_REQUESTED" == true ]]; then
+            if [[ "$GITHUB_REPOSITORY_ID" != 1403532562 || "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                  "$GITHUB_REF_PROTECTED" != true || "$HANDOFF_MODE" != off || "$BUILD_PREBUILT" != false ||
+                  ! "$PRODUCER_RUN" =~ ^[1-9][0-9]*$ || ! "$PRODUCER_ATTEMPT" =~ ^[1-9][0-9]*$ ||
+                  ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ || ! "$BASELINE_ID" =~ ^dpl_[A-Za-z0-9]+$ ||
+                  ! "$BASELINE_SHA" =~ ^[a-f0-9]{40}$ || ! "$BASELINE_NODE" =~ ^(24|26)\.x$ ]]; then
+              echo "Production release requires a protected main dispatch and explicit artifact and baseline selections." >&2
+              exit 1
+            fi
           fi
           case "$HANDOFF_MODE" in
             ''|off) ;;
@@ -197,8 +210,10 @@ jobs:
         run: node scripts/verify-release-handoff.mjs
 
   production_release:
-    # Hard-disabled until reviewed and explicitly authorized.
-    if: ${{ false }}
+    if: >-
+      ${{ github.repository == 'renancalafa/smvapp' && github.repository_id == '1403532562' &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
+          inputs.release && !inputs.build_prebuilt && inputs.handoff_rehearsal == 'off' }}
     needs: preflight
     environment: production
     runs-on: ubuntu-latest
@@ -244,6 +259,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_COMMIT_SHA: ${{ inputs.commit_sha }}
           SMV_RELEASE_REQUESTED: ${{ inputs.release }}
+          SMV_BUILD_PREBUILT: ${{ inputs.build_prebuilt }}
+          SMV_HANDOFF_MODE: ${{ inputs.handoff_rehearsal }}
           SMV_BASELINE_ID: ${{ inputs.baseline_id }}
           SMV_BASELINE_SHA: ${{ inputs.baseline_sha }}
           SMV_BASELINE_NODE_VERSION: ${{ inputs.baseline_node_version }}

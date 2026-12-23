@@ -8,6 +8,7 @@ import { githubReleaseApi, readReleaseArtifact, verifyReleaseDispatch } from "./
 import { extractVerifiedPayload } from "./release-prebuilt-payload.mjs";
 import { deploymentHost, deploymentIdPattern, readUploadResult } from "./release-upload-result.mjs";
 import { assertReleasePrivateKey, decryptReleasePayload } from "./release-artifact-cms.mjs";
+import { assertApprovedPublicVapid, workflowPath } from "./release-prebuilt-handoff.mjs";
 import { readRuntimeInventory, releaseNodeVersion, verifyDeploymentRuntime } from "./release-runtime-evidence.mjs";
 import {
   OFFICIAL_VERCEL_PROJECT_ID, OFFICIAL_VERCEL_PROJECT_NAME, runDeployPreflight,
@@ -21,6 +22,40 @@ const attemptPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-
 
 function requireEvidence(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+export function verifyProductionDispatch(env) {
+  verifyReleaseDispatch(env);
+  requireEvidence(env.SMV_RELEASE_REQUESTED === "true", "Explicit production release request is required.");
+  requireEvidence(env.SMV_BUILD_PREBUILT === "false" && env.SMV_HANDOFF_MODE === "off",
+    "Production release cannot build or run a handoff rehearsal.");
+  requireEvidence(env.GITHUB_REF_PROTECTED === "true" && env.GITHUB_JOB === "production_release",
+    "Production release requires the protected main workflow's production_release job.");
+}
+
+export async function verifyActiveProductionRun(env, api) {
+  verifyProductionDispatch(env);
+  const ids = [env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, env.GITHUB_REPOSITORY_ID];
+  requireEvidence(ids.every((id) => typeof id === "string" && /^[1-9][0-9]*$/.test(id) &&
+    Number.isSafeInteger(Number(id))), "Missing active production job identity.");
+  const [runId, attempt, repositoryId] = ids.map(Number);
+  const workflow = await api("/actions/workflows/release-preflight.yml");
+  const run = await api(`/actions/runs/${runId}`);
+  requireEvidence(workflow.path === workflowPath && workflow.state === "active" &&
+    Number.isSafeInteger(workflow.id) && workflow.id > 0 && run.workflow_id === workflow.id &&
+    run.id === runId && run.run_attempt === attempt && run.path === workflowPath &&
+    run.event === "workflow_dispatch" && run.head_branch === "main" && run.head_sha === env.GITHUB_SHA &&
+    run.repository?.id === repositoryId && run.head_repository?.id === repositoryId &&
+    run.status === "in_progress", "GitHub did not verify an active official production workflow run.");
+
+  const result = await api(`/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
+  requireEvidence(Array.isArray(result.jobs) && result.jobs.length === result.total_count,
+    "Production workflow job evidence is incomplete.");
+  const jobs = result.jobs.filter(({ name }) => name === "production_release");
+  const [job] = jobs;
+  requireEvidence(jobs.length === 1 && job.run_id === runId && job.run_attempt === attempt &&
+    job.head_sha === env.GITHUB_SHA && job.status === "in_progress",
+  "GitHub did not verify a running production_release job for this attempt.");
 }
 
 function productionDeployment(deployment) {
@@ -45,8 +80,7 @@ export function productionArgs({ sha, tree, attempt, configDirectory }) {
 }
 
 export async function releaseProduction({ env, git, api, revalidate, upload, attempt = randomUUID() }) {
-  verifyReleaseDispatch(env);
-  requireEvidence(env.SMV_RELEASE_REQUESTED === "true", "Explicit production release request is required.");
+  verifyProductionDispatch(env);
   const sha = env.RELEASE_COMMIT_SHA;
   requireEvidence(sha?.length === 40 && shaPattern.test(sha) &&
     sha === env.GITHUB_SHA && sha === git(["rev-parse", "HEAD"]), "Staging requires the exact workflow commit.");
@@ -203,8 +237,6 @@ export function verifyNativeCli(directory) {
   }
 }
 
-const PRODUCTION_EXECUTION_ENABLED = false;
-
 export function prebuiltUploadCommand({ executable, candidateDirectory, configDirectory, controllerDirectory, env, sha, tree, attempt }) {
   const candidate = realpathSync(candidateDirectory);
   const independent = [executable, configDirectory, controllerDirectory].map((file) => realpathSync(file));
@@ -231,18 +263,18 @@ export function prebuiltUploadCommand({ executable, candidateDirectory, configDi
 }
 
 async function main() {
-  if (!PRODUCTION_EXECUTION_ENABLED) throw new Error("Production release execution is disabled.");
   const env = process.env;
-  assertReleasePrivateKey(env.SMV_RELEASE_ARTIFACT_KEY);
-  verifyReleaseDispatch(env);
-  requireEvidence(env.SMV_RELEASE_REQUESTED === "true", "Explicit production release request is required.");
+  verifyProductionDispatch(env);
   requireEvidence(process.platform === "linux" && process.arch === "x64", "Production release requires Linux x64.");
+  const github = githubReleaseApi(env.GITHUB_TOKEN);
+  await verifyActiveProductionRun(env, github.api);
+  assertReleasePrivateKey(env.SMV_RELEASE_ARTIFACT_KEY);
+  assertApprovedPublicVapid(env.SMV_RELEASE_PUBLIC_VAPID_KEY);
   const controllerDirectory = fileURLToPath(new URL("../", import.meta.url));
   const git = (args) => execFileSync("git", args, {
     cwd: controllerDirectory, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     env: { PATH: "/usr/bin:/bin" },
   }).trim();
-  const github = githubReleaseApi(env.GITHUB_TOKEN);
   const revalidate = () => checkReleasePreflight({
     ref: env.GITHUB_REF, candidate: env.RELEASE_COMMIT_SHA, workflowSha: env.GITHUB_SHA,
     repositoryId: Number(env.GITHUB_REPOSITORY_ID), git, api: github.api,
