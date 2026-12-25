@@ -184,6 +184,11 @@ export function inspectPayload(bytes) {
 
 export function extractVerifiedPayload(handoff, destination) {
   const { payload } = verifyDownloadedHandoff(handoff);
+  return extractPrebuiltPayload(payload, destination);
+}
+
+// Also used to rehearse extraction from the producer's freshly validated bytes.
+export function extractPrebuiltPayload(payload, destination) {
   const records = inspectPayload(payload);
   // The caller owns the destination parent. Require a new private workspace.
   mkdirSync(destination, { mode: 0o700 });

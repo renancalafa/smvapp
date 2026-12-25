@@ -117,6 +117,10 @@ node scripts\check-release-vercel-token.mjs dpl_GbKTQ1rv5pF6PPmZfE6o5QPfniav e40
 
 #### Primeira entrega e recuperação manual
 
+O primeiro release de 2026-12-25 foi revertido para `dpl_GbKTQ1rv5pF6PPmZfE6o5QPfniav`. O deployment `dpl_14qFUa8xYPNSTh3uCFWvjWUw475C` ficou READY, mas os logs registraram dependências hash de Prisma e pg ausentes no runtime. A validação do builder ocorria antes do empacotamento final. O empacotador agora expande os diretórios mapeados em entradas de arquivo, preserva o destino de cada função e rejeita links descendentes, destinos conflitantes e caminhos proibidos.
+
+O CI compara os mapas originais com a extração final e carrega funções compiladas em Linux Node 24 sem rede ou dependências do checkout. O teste exige a inicialização do Prisma e do pool pg sem criar conexões. Antes de nova promoção, obtenha autorização separada para um smoke autenticado em um deployment protegido, com dados isolados e sem trocar os aliases de produção.
+
 1. Após aprovação e merge da ativação, aguarde `validate` e `integration` no push do novo SHA completo de `main`. Reconfirme os dois aliases, a igualdade dos objetos Prisma, os bindings e o alvo de rollback no painel. Combine uma janela sem deploy manual concorrente nem edição de configuração.
 2. Para esse novo SHA, gere um artefato cifrado novo com `handoff_rehearsal=produce`. Valide esse mesmo artefato usando `verify` e a aprovação protegida antes de usar a execução de release. Use os IDs da tentativa registrada e faça o release dentro da retenção. Se `main` avançar ou o artefato expirar, reinicie o preflight com o novo candidato aprovado.
 3. Em **Release preflight → Run workflow**, escolha `main`, informe o SHA em `commit_sha`, selecione `handoff_rehearsal=off`, marque somente `release` e informe `producer_run_id`, `producer_run_attempt` e `artifact_id`. Preencha `baseline_id` com `dpl_GbKTQ1rv5pF6PPmZfE6o5QPfniav`, `baseline_sha` com `e40bbdf91ce62af06cf4dafe2dbb27f03b5279ef` e `baseline_node_version` com `26.x` somente se os três valores ainda coincidirem com o baseline observado nos dois aliases. Confira os inputs e aprove o job `production_release`.

@@ -30,17 +30,35 @@ run_release_build_container "$proof/output" "$proof/source.tar" "$cli" \
 
 # The container has exited and been removed. Read only package data on the host.
 if [[ "$mode" == --validate-only ]]; then
-  node --input-type=module - "$proof/output" "$candidate" "$tree" "$public_key" <<'JS'
+  node --input-type=module - "$proof/output" "$candidate" "$tree" "$public_key" "$proof/extracted" <<'JS'
 import { packagePrebuilt } from "./scripts/package-release-prebuilt.mjs";
 import { publicVapidDigest, toolchain, workflowPath } from "./scripts/release-prebuilt-handoff.mjs";
-const [output, commit, tree, publicKey] = process.argv.slice(2);
-const { manifest } = packagePrebuilt(output, {
+import { extractPrebuiltPayload } from "./scripts/release-prebuilt-payload.mjs";
+const [output, commit, tree, publicKey, extracted] = process.argv.slice(2);
+const { manifest, payload } = packagePrebuilt(output, {
   repository: "smv/validation", repositoryId: 1, commit, tree,
   workflow: workflowPath, runId: 1, runAttempt: 1, builder: toolchain,
   vapidDigest: publicVapidDigest(publicKey),
 });
+extractPrebuiltPayload(payload, extracted);
 console.log(`Validated prebuilt output structure and packaging (${manifest.payload.size} bytes).`);
 JS
+  # Execute the packaged code only in a disposable offline container.
+  docker_config="$(mktemp -d)"
+  trap 'rm -f -- "$docker_config/probe.log"; rmdir -- "$docker_config"' EXIT
+  if ! env -i PATH=/usr/bin:/bin HOME="$docker_config" /usr/bin/docker \
+    --config "$docker_config" --host unix:///var/run/docker.sock \
+    run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --user "$(id -u):$(id -g)" --pids-limit 128 \
+    --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+    --mount "type=bind,src=$proof/output,dst=/original,readonly" \
+    --mount "type=bind,src=$proof/extracted,dst=/artifact,readonly" \
+    --mount "type=bind,src=$root/scripts/verify-extracted-prebuilt.mjs,dst=/probe.mjs,readonly" \
+    --entrypoint /usr/local/bin/node "$release_build_image" /probe.mjs > "$docker_config/probe.log" 2>&1; then
+    tail -c 12000 "$docker_config/probe.log" | LC_ALL=C tr -cd '\11\12\40-\176' | sed 's/::/: :/g; s/^/[probe] /'
+    exit 1
+  fi
+  LC_ALL=C tr -cd '\11\12\40-\176' < "$docker_config/probe.log" | sed 's/::/: :/g; s/^/[probe] /'
   exit 0
 fi
 node "$root/scripts/package-release-prebuilt.mjs" "$proof/output" "$proof/package" "$candidate" "$tree"

@@ -1,5 +1,7 @@
 # Estado da entrega — 2026-12-23
 
+- **Incidente em 2026-12-25:** o primeiro prebuilt de `191f360cebcc0278fe9a7887282e6d5b1402483c` falhou ao carregar aliases hash do Prisma e pg em produção. Instant Rollback restaurou os dois aliases para `dpl_GbKTQ1rv5pF6PPmZfE6o5QPfniav`. A correção isolada expande diretórios mapeados e testa a árvore final em Linux Node 24, offline. O smoke hospedado sem promoção continua pendente. Consulte o [runbook](deploy-vercel-neon.md).
+
 - **Mainline de referência:** `f3f9c4ef5b1874ec3ddc28527095dd7235b96a86`. A CLI Vercel 69.2.0, a validação Linux, o ensaio cifrado e os guards de bindings e Node estão em main.
 - **Release direto:** o ensaio cifrado real passou em 2026-12-23. Produtor `51443750626`, tentativa 1, artefato `17709289470`; verificador protegido `51444730258`, 18.401.848 bytes e 1.130 entradas. O job de deploy foi pulado. Os aliases permanecem em `dpl_GbKTQ1rv5pF6PPmZfE6o5QPfniav` (`e40bbdf91ce62af06cf4dafe2dbb27f03b5279ef`).
 - **Histórico preservado:** PR #11 contém a prova Linux do build e do empacotamento Prisma. PR #12 contém o rascunho anterior de staging. Os worktrees e o WIP de desenvolvimento permanecem separados.
