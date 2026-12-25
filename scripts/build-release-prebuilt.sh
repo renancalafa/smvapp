@@ -35,13 +35,18 @@ import { packagePrebuilt } from "./scripts/package-release-prebuilt.mjs";
 import { publicVapidDigest, toolchain, workflowPath } from "./scripts/release-prebuilt-handoff.mjs";
 import { extractPrebuiltPayload } from "./scripts/release-prebuilt-payload.mjs";
 const [output, commit, tree, publicKey, extracted] = process.argv.slice(2);
-const { manifest, payload } = packagePrebuilt(output, {
-  repository: "smv/validation", repositoryId: 1, commit, tree,
-  workflow: workflowPath, runId: 1, runAttempt: 1, builder: toolchain,
-  vapidDigest: publicVapidDigest(publicKey),
-});
-extractPrebuiltPayload(payload, extracted);
-console.log(`Validated prebuilt output structure and packaging (${manifest.payload.size} bytes).`);
+try {
+  const { manifest, payload } = packagePrebuilt(output, {
+    repository: "smv/validation", repositoryId: 1, commit, tree,
+    workflow: workflowPath, runId: 1, runAttempt: 1, builder: toolchain,
+    vapidDigest: publicVapidDigest(publicKey),
+  });
+  extractPrebuiltPayload(payload, extracted);
+  console.log(`Validated prebuilt output structure and packaging (${manifest.payload.size} bytes).`);
+} catch (error) {
+  console.error("::error::Final package validation failed: " + error.message.replace(/[^ -~]/g, " ").slice(0, 280));
+  process.exitCode = 1;
+}
 JS
   # Execute the packaged code only in a disposable offline container.
   docker_config="$(mktemp -d)"
@@ -56,6 +61,8 @@ JS
     --mount "type=bind,src=$root/scripts/verify-extracted-prebuilt.mjs,dst=/probe.mjs,readonly" \
     --entrypoint /usr/local/bin/node "$release_build_image" /probe.mjs > "$docker_config/probe.log" 2>&1; then
     tail -c 12000 "$docker_config/probe.log" | LC_ALL=C tr -cd '\11\12\40-\176' | sed 's/::/: :/g; s/^/[probe] /'
+    detail="$(LC_ALL=C tr -cd '\11\12\40-\176' < "$docker_config/probe.log" | awk '/Error:|Error \[|ERR_|^docker:/{printf "%s ", $0}' | cut -c1-360)"
+    printf '::error::Offline function probe failed: %s\n' "$detail"
     exit 1
   fi
   LC_ALL=C tr -cd '\11\12\40-\176' < "$docker_config/probe.log" | sed 's/::/: :/g; s/^/[probe] /'
