@@ -58,7 +58,19 @@ for (const entry of configs) {
     assert(prismaRuntime.startsWith(root + "/") && pgEntry.startsWith(root + "/"));
     assert.equal(typeof load(prismaRuntime).getPrismaClient, "function");
     assert.equal(typeof (await import(pathToFileURL(pgEntry))).default.Pool, "function");
-    load(join(root, route));
+    const { routeModule } = load(join(root, route));
+    if (route.endsWith("/route.js")) {
+      await routeModule.ensureUserland();
+      assert.equal(typeof routeModule.userland.GET, "function");
+    } else {
+      async function loadPageModules([, segments, modules]) {
+        for (const name of ["layout", "page"]) {
+          if (modules[name]) await modules[name][0]();
+        }
+        for (const child of Object.values(segments)) await loadPageModules(child);
+      }
+      await loadPageModules(routeModule.userland.loaderTree);
+    }
     assert(globalThis.prisma && globalThis.pgPool, "Compiled function did not initialize Prisma with its pg adapter");
     assert.equal(globalThis.pgPool.totalCount, 0);
     await globalThis.pgPool.end();
