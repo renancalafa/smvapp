@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 
+release_build_image='docker.io/library/node@sha256:6d0f2491e51b4048eed896495be5b492622e469ccfd8f232ca01304ad639c40c'
+
 run_release_build_container() (
   set -euo pipefail
   local output="$1" archive="$2" cli="$3" probe="$4" entry="$5" public_key="$6"
-  local image='docker.io/library/node@sha256:6d0f2491e51b4048eed896495be5b492622e469ccfd8f232ca01304ad639c40c'
   local bridge="smv$(openssl rand -hex 5)"
   local input_blocked=false forward_blocked=false chain_created=false network_created=false
   local container_started=false remaining docker_config resolver
@@ -83,7 +84,7 @@ run_release_build_container() (
     --mount "type=bind,src=$probe,dst=/inputs/inspect.mjs,readonly" \
     --mount "type=bind,src=$entry,dst=/inputs/entry.sh,readonly" \
     --mount "type=bind,src=$output,dst=/build" \
-    --entrypoint /bin/bash "$image" /inputs/entry.sh "$public_key" > "$docker_config/build.log" 2>&1; then
+    --entrypoint /bin/bash "$release_build_image" /inputs/entry.sh "$public_key" > "$docker_config/build.log" 2>&1; then
     # Strip control characters and Actions command delimiters from untrusted diagnostics.
     tail -c 12000 "$docker_config/build.log" | LC_ALL=C tr -cd '\11\12\40-\176' | sed 's/::/: :/g; s/^/[container] /'
     echo "Isolated release build or dependency probe failed." >&2

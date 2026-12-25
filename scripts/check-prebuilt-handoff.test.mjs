@@ -132,7 +132,6 @@ test("packages only output and materializes explicit function maps under output"
   const config = JSON.parse(readFileSync(join(output, "functions/account.func/.vc-config.json")));
   assert.deepEqual(config.filePathMap, {
     ".next/server/handler.js": ".vercel/output/_smv_files/.next/server/handler.js",
-    "node_modules/pg": ".vercel/output/_smv_files/node_modules/pg",
     "node_modules/pg/lib/index.js": ".vercel/output/_smv_files/node_modules/pg/lib/index.js",
   });
   assert.equal(readFileSync(join(output, "_smv_files/node_modules/pg/lib/index.js"), "utf8"), "driver implementation");
@@ -296,10 +295,13 @@ test("function maps accept reviewed hashed runtime packages and reject unrelated
   ]) {
     f.write(mapped + "/package.json", "{}");
     f.config.filePathMap[mapped] = mapped;
-    f.config.filePathMap[mapped + "/package.json"] = mapped + "/package.json";
   }
   f.write(f.functionConfig, JSON.stringify(f.config));
-  assert.doesNotThrow(f.pack);
+  const output = extractVerifiedPayload(transport(f.handoff()), join(f.root, "expanded"));
+  const { filePathMap } = JSON.parse(readFileSync(join(output, "functions/account.func/.vc-config.json")));
+  for (const name of Object.keys(f.config.filePathMap).filter((name) => name.startsWith(".next/node_modules/"))) {
+    assert.equal(filePathMap[name + "/package.json"], ".vercel/output/_smv_files/" + name + "/package.json");
+  }
 
   f.config.filePathMap["unexpected.js"] = ".next/node_modules/unreviewed-ecbef8e33fd0b8f0/index.js";
   f.write(".next/node_modules/unreviewed-ecbef8e33fd0b8f0/index.js", "");
@@ -314,6 +316,22 @@ test("uploader selects artifact through authenticated metadata and verifies the 
   const handoff = { ...selected, decrypt: (bytes) => bytes };
   assert.equal(verifyDownloadedHandoff(handoff).manifest.tree, input.tree);
   extractVerifiedPayload(handoff, join(f.root, "uploader-output"));
+});
+
+test("mapped directory descendants reject credentials, conflicting targets, and links", (t) => {
+  const f = fixture(t);
+  f.write("node_modules/pg/.env", "fixture");
+  assert.throws(f.pack, /Unsafe archive path/);
+  rmSync(join(f.source, "node_modules/pg/.env"));
+  f.write("node_modules/alternate/index.js", "another dependency");
+  f.config.filePathMap["node_modules/pg/lib/index.js"] = "node_modules/alternate/index.js";
+  f.write(f.functionConfig, JSON.stringify(f.config));
+  assert.throws(f.pack, /Conflicting mapped function destination/);
+  f.config.filePathMap["node_modules/pg/lib/index.js"] = "node_modules/pg/lib/index.js";
+  f.write(f.functionConfig, JSON.stringify(f.config));
+  symlinkSync(join(f.source, ".next/server"), join(f.source, "node_modules/pg/link"),
+    process.platform === "win32" ? "junction" : "dir");
+  assert.throws(f.pack, /Invalid mapped source type/);
 });
 
 test("only a matching CMS private key exposes the release payload", (t) => {

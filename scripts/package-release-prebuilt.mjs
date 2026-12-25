@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -44,22 +44,28 @@ export function packagePrebuilt(buildRoot, identity) {
     addDirectory(dirname(name).split(sep).join("/"));
     entries.set(name, { name, type: "file", size: bytes.length, bytes, executable });
   }
-  function copyMappedSource(actual, canonical) {
+  function copyMappedSource(actual, canonical, target, mapped) {
+    safePath(target);
+    const stat = lstatSync(actual);
+    if (stat.isDirectory()) {
+      for (const child of readdirSync(actual)) {
+        safePath(child);
+        copyMappedSource(join(actual, child), `${canonical}/${child}`, `${target}/${child}`, mapped);
+      }
+      return;
+    }
+    // Root references have already been resolved inside the approved tree.
+    // Descendant links and special files never enter a mapped package.
+    assert(stat.isFile(), "Invalid mapped source type");
     const destination = `_smv_files/${canonical}`;
     if (!entries.has(destination)) {
-      const stat = statSync(actual);
-      if (stat.isDirectory()) {
-        // Map entries may declare directories. Their individual files come
-        // from filePathMap, never an unrestricted recursive dependency copy.
-        addDirectory(destination);
-      } else {
-        assert(stat.isFile(), "Invalid mapped source type");
-        putFile(destination, readBounded(actual, maxFile), Boolean(stat.mode & 0o111));
-      }
+      putFile(destination, readBounded(actual, maxFile), Boolean(stat.mode & 0o111));
     }
-    return `${outputName}/${destination}`;
+    const source = `${outputName}/${destination}`;
+    assert(!mapped.has(target) || mapped.get(target) === source, "Conflicting mapped function destination");
+    mapped.set(target, source);
   }
-  function mappedSource(source) {
+  function mappedSource(source, target, mapped) {
     assert(typeof source === "string", "Invalid function reference");
     if (source.startsWith(outputName + "/")) {
       const name = safePath(source.slice(outputName.length + 1));
@@ -67,14 +73,14 @@ export function packagePrebuilt(buildRoot, identity) {
       const actual = resolveInside(output, join(output, name));
       const canonical = safePath(toPosix(relative(output, actual)));
       assert(payloadRoots.has(canonical.split("/")[0]), "Unexpected resolved output source");
-      return copyMappedSource(actual, `output/${canonical}`);
+      return copyMappedSource(actual, `output/${canonical}`, target, mapped);
     }
     safePath(source);
     assert(isAllowedSource(source), `Unexpected mapped source path: ${source.slice(0, 240)}`);
     const actual = resolveInside(root, join(root, source));
     const canonical = safePath(toPosix(relative(root, actual)));
     assert(isAllowedSource(canonical), `Unexpected resolved mapped source path: ${canonical.slice(0, 240)}`);
-    return copyMappedSource(actual, canonical);
+    copyMappedSource(actual, canonical, target, mapped);
   }
   function visit(file, name) {
     safePath(name);
@@ -96,8 +102,11 @@ export function packagePrebuilt(buildRoot, identity) {
       if (config.filePathMap !== undefined) {
         assert(config.filePathMap && typeof config.filePathMap === "object" &&
           !Array.isArray(config.filePathMap), "Invalid function file map");
-        config.filePathMap = Object.fromEntries(Object.entries(config.filePathMap)
-          .map(([target, source]) => [safePath(target), mappedSource(source)]));
+        const mapped = new Map();
+        for (const [target, source] of Object.entries(config.filePathMap)) {
+          mappedSource(source, target, mapped);
+        }
+        config.filePathMap = Object.fromEntries(mapped);
         bytes = Buffer.from(JSON.stringify(config));
       }
     }
