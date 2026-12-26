@@ -13,13 +13,14 @@ on:
         type: boolean
         default: false
       handoff_rehearsal:
-        description: Encrypted artifact rehearsal with separate producer and verifier dispatches
+        description: Encrypted artifact rehearsal or approval-gated protected Preview
         type: choice
         default: 'off'
         options:
           - 'off'
           - produce
           - verify
+          - preview
       release:
         description: Request a direct production release subject to environment approval
         required: false
@@ -98,6 +99,12 @@ jobs:
               test "$RELEASE_REQUESTED" = false && test "$BUILD_PREBUILT" = false &&
                 [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]*$ && "$PRODUCER_ATTEMPT" =~ ^[1-9][0-9]*$ &&
                    "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1 ;;
+            preview)
+              [[ "$GITHUB_REPOSITORY_ID" == 1403532562 && "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+                 "$GITHUB_REF_PROTECTED" == true && "$RELEASE_REQUESTED" == false && "$BUILD_PREBUILT" == false &&
+                 "$PRODUCER_RUN" =~ ^[1-9][0-9]*$ && "$PRODUCER_ATTEMPT" =~ ^[1-9][0-9]*$ &&
+                 "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$BASELINE_ID" =~ ^dpl_[A-Za-z0-9]+$ &&
+                 "$BASELINE_SHA" =~ ^[a-f0-9]{40}$ && "$BASELINE_NODE" =~ ^(24|26)\.x$ ]] || exit 1 ;;
             *) exit 1 ;;
           esac
 
@@ -218,7 +225,7 @@ jobs:
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    steps:
+    steps: &trusted_upload_steps
       - name: Check out approved workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -269,8 +276,19 @@ jobs:
           SMV_PRODUCER_RUN_ID: ${{ inputs.producer_run_id }}
           SMV_PRODUCER_RUN_ATTEMPT: ${{ inputs.producer_run_attempt }}
           SMV_PREBUILT_ARTIFACT_ID: ${{ inputs.artifact_id }}
-          SMV_ALLOW_PRODUCTION_DEPLOY: I_UNDERSTAND
+          SMV_ALLOW_PRODUCTION_DEPLOY: ${{ github.job == 'production_release' && 'I_UNDERSTAND' || '' }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
         run: node scripts/release-production-prebuilt.mjs
+
+  preview_release:
+    if: >-
+      ${{ github.repository == 'renancalafa/smvapp' && github.repository_id == '1403532562' &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
+          !inputs.release && !inputs.build_prebuilt && inputs.handoff_rehearsal == 'preview' }}
+    needs: preflight
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps: *trusted_upload_steps

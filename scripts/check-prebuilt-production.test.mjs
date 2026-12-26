@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   productionArgs, releaseProduction, cliVersion, prebuiltUploadCommand, verifyNativeCli, verifyActiveProductionRun,
+  previewUploadCommand, releasePreview, verifyPreviewDispatch,
 } from "./release-production-prebuilt.mjs";
 import { workflowPath } from "./release-prebuilt-handoff.mjs";
 
@@ -65,6 +66,9 @@ function fixture(options = {}) {
         if (path.startsWith("/v9/")) {
           return { id: projectId, name: "smvapp", accountId: orgId, commandForIgnoringBuildStep: "exit 0",
             framework: "nextjs", rootDirectory: null, nodeVersion: "24.x", ...options.project };
+        }
+        if (path.startsWith("/v1/env?")) {
+          return { data: [], pagination: { next: null }, ...options.shared };
         }
         if (path.endsWith("dpl_test") || path.endsWith(deploymentUrl.slice(8))) {
           if (options.lookupFailure) throw new Error("Deployment API unavailable");
@@ -255,6 +259,23 @@ test("upload command rejects artifact-controlled executable, config, or controll
   assert.throws(() => prebuiltUploadCommand({ ...input, executable: candidateFile }), /independent/);
   assert.throws(() => prebuiltUploadCommand({ ...input, configDirectory: candidateDirectory }), /independent/);
   assert.throws(() => prebuiltUploadCommand({ ...input, controllerDirectory: candidateDirectory }), /independent/);
+  const preview = previewUploadCommand({
+    ...input, target: "production", args: ["--prod"], env: {
+      ...input.env, CRON_SECRET: "private", PUSH_DISPATCH_ENABLED: "true",
+    },
+  });
+  assert.deepEqual(preview.args.slice(0, 7),
+    ["deploy", "--prebuilt", "--environment", "preview", "--non-interactive", "--json", "--global-config"]);
+  assert.deepEqual(preview.args.slice(-4), [
+    "--env", "DATABASE_URL=postgresql://ci:ci@127.0.0.1:1/pelada_dev", "--env", "PUSH_DISPATCH_ENABLED=false",
+  ]);
+  for (const forbidden of ["--prod", "--skip-domain", "--verify", "--build-env", "--token"]) {
+    assert(!preview.args.includes(forbidden));
+  }
+  for (const forbidden of ["CRON_SECRET", "DATABASE_URL", "PUSH_DISPATCH_ENABLED", "GITHUB_TOKEN"]) {
+    assert(!Object.hasOwn(preview.options.env, forbidden));
+  }
+  assert.throws(() => previewUploadCommand({ ...input, executable: candidateFile }), /independent/);
 });
 
 test("direct controller invocation is denied even with explicit opt-in and synthetic credentials", () => {
@@ -383,4 +404,85 @@ test("both aliases are evaluated even when one request fails and the other drift
     return true;
   });
   assert.equal(f.uploads, 1);
+});
+
+function previewSetup(options = {}) {
+  const f = setup({
+    ...options, keepBaseline: true,
+    project: { ssoProtection: { deploymentType: "all_except_custom_domains" }, ...options.project },
+    staged: { target: null, env: ["VERCEL_URL", "DATABASE_URL", "PUSH_DISPATCH_ENABLED"], ...options.staged },
+    env: { GITHUB_JOB: "preview_release", SMV_RELEASE_REQUESTED: "false", SMV_HANDOFF_MODE: "preview", ...options.env },
+  });
+  f.input.verifyProtection = async (host) => {
+    assert.equal(host, deploymentUrl.slice(8));
+    f.calls.push("anonymous protection probe");
+    if (options.protectionError) throw new Error("Unauthenticated request was not challenged");
+  };
+  return f;
+}
+
+test("Preview checks the exact artifact's deployment and both production aliases before and after upload", async () => {
+  const f = previewSetup();
+  const result = await releasePreview(f.input);
+  assert.equal(result.url, deploymentUrl);
+  assert.equal(result.baselineId, baselineId);
+  const aliases = f.calls.filter((path) => path.startsWith("/v13/deployments/smvapp-"));
+  assert.equal(aliases.length, 4);
+  assert.deepEqual(aliases.slice(0, 2), aliases.slice(2));
+  assert(f.calls.includes("anonymous protection probe"));
+  assert.equal(f.uploads, 1);
+});
+
+for (const [name, options, error] of [
+  ["production opt-in", { env: { SMV_RELEASE_REQUESTED: "true" } }, /explicit dispatch/],
+  ["nonapproval job", { env: { GITHUB_JOB: "preflight" } }, /preview_release job/],
+  ["unprotected branch", { env: { GITHUB_REF_PROTECTED: "false" } }, /protected preview_release/],
+  ["preflight-only mode", { env: { SMV_HANDOFF_MODE: "off" } }, /explicit dispatch/],
+  ["stale main", { revalidationError: "stale main" }, /stale main/],
+  ["schema difference", { changedPath: "schema.prisma" }, /schema.prisma/],
+  ["lost authentication protection", { project: { ssoProtection: null } }, /Vercel Authentication/],
+  ["project protection bypass", { project: { protectionBypass: { synthetic: {} } } }, /bypass credentials/],
+  ["inherited Preview variable", { extraBindings: [{ target: ["preview", "production"] }] }, /inherited bindings/],
+  ["unscoped project variable", { extraBindings: [{}] }, /incomplete scope/],
+  ["shared Preview binding", { shared: { data: [{ target: ["preview"] }] } }, /inherited bindings/],
+  ["unverified shared inventory", { shared: { data: undefined } }, /incomplete scope/],
+  ["paginated shared inventory", { shared: { pagination: { next: 123 } } }, /incomplete scope/],
+  ["production alias already drifted", { secondAlias: { id: "dpl_other" } }, /production aliases/],
+]) {
+  test(`Preview denies ${name} before upload`, async () => {
+    const f = previewSetup(options);
+    await assert.rejects(releasePreview(f.input), error);
+    assert.equal(f.uploads, 0);
+  });
+}
+
+for (const [name, options, error] of [
+  ["production target", { staged: { target: "production" } }, /READY Preview/],
+  ["missing target", { staged: { target: undefined } }, /READY Preview/],
+  ["custom environment", { staged: { customEnvironment: { id: "env_custom" } } }, /READY Preview/],
+  ["unexpected cron binding", { staged: { env: ["DATABASE_URL", "PUSH_DISPATCH_ENABLED", "CRON_SECRET"] } }, /keys differ/],
+  ["platform bypass credential", { staged: { env: ["DATABASE_URL", "PUSH_DISPATCH_ENABLED",
+    "VERCEL_AUTOMATION_BYPASS_SECRET"] } }, /bypass credential/],
+  ["missing authentication challenge", { protectionError: true }, /not challenged/],
+  ["production alias drift", { aliasDrift: true }, /production aliases.*smvapp-renan/],
+  ["CLI failure", { uploadError: "synthetic timeout", aliasRequestFailure: true }, /timeout.*production aliases.*smvapp-orcin/],
+]) {
+  test(`Preview blocks on ${name} and still checks both aliases`, async () => {
+    const f = previewSetup(options);
+    await assert.rejects(releasePreview(f.input), error);
+    assert.equal(f.calls.filter((path) => path.startsWith("/v13/deployments/smvapp-")).length, 4);
+    assert.equal(f.uploads, 1);
+  });
+}
+
+test("Preview and production controller dispatch modes are mutually exclusive", async () => {
+  const f = previewSetup();
+  assert.doesNotThrow(() => verifyPreviewDispatch(f.input.env));
+  await assert.rejects(releaseProduction(f.input), /Explicit production release request/);
+  assert.throws(() => verifyPreviewDispatch(setup().input.env), /explicit dispatch/);
+  const result = spawnSync(process.execPath, ["scripts/release-production-prebuilt.mjs"], {
+    encoding: "utf8", env: { GITHUB_JOB: "preview_release", SMV_HANDOFF_MODE: "preview", VERCEL_TOKEN: "synthetic" },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /manual dispatch.*official repository main/);
 });

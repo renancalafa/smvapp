@@ -35,6 +35,17 @@ export function verifyProductionDispatch(env) {
 
 export async function verifyActiveProductionRun(env, api) {
   verifyProductionDispatch(env);
+  await verifyActiveUploadRun(env, api, "production_release");
+}
+
+export function verifyPreviewDispatch(env) {
+  verifyReleaseDispatch(env);
+  requireEvidence(env.SMV_RELEASE_REQUESTED === "false" && env.SMV_BUILD_PREBUILT === "false" &&
+    env.SMV_HANDOFF_MODE === "preview" && env.GITHUB_REF_PROTECTED === "true" &&
+    env.GITHUB_JOB === "preview_release", "Preview upload requires explicit dispatch and the protected preview_release job.");
+}
+
+async function verifyActiveUploadRun(env, api, jobName) {
   const ids = [env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, env.GITHUB_REPOSITORY_ID];
   requireEvidence(ids.every((id) => typeof id === "string" && /^[1-9][0-9]*$/.test(id) &&
     Number.isSafeInteger(Number(id))), "Missing active production job identity.");
@@ -51,11 +62,11 @@ export async function verifyActiveProductionRun(env, api) {
   const result = await api(`/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
   requireEvidence(Array.isArray(result.jobs) && result.jobs.length === result.total_count,
     "Production workflow job evidence is incomplete.");
-  const jobs = result.jobs.filter(({ name }) => name === "production_release");
+  const jobs = result.jobs.filter(({ name }) => name === jobName);
   const [job] = jobs;
   requireEvidence(jobs.length === 1 && job.run_id === runId && job.run_attempt === attempt &&
     job.head_sha === env.GITHUB_SHA && job.status === "in_progress",
-  "GitHub did not verify a running production_release job for this attempt.");
+  `GitHub did not verify a running ${jobName} job for this attempt.`);
 }
 
 function productionDeployment(deployment) {
@@ -66,17 +77,155 @@ function productionDeployment(deployment) {
   return deployment;
 }
 
-export function productionArgs({ sha, tree, attempt, configDirectory }) {
+function targetArgs({ sha, tree, attempt, configDirectory }, target) {
   requireEvidence(typeof attempt === "string" && attempt.length === 36 && attemptPattern.test(attempt),
     "Missing or invalid upload attempt ID.");
   return [
-    "deploy", "--prebuilt", "--prod", "--non-interactive", "--json",
+    "deploy", "--prebuilt", ...target, "--non-interactive", "--json",
     "--global-config", configDirectory,
     "--project", OFFICIAL_VERCEL_PROJECT_ID,
     "--meta", `smvCandidateSha=${sha}`,
     "--meta", `smvSourceTree=${tree}`,
     "--meta", `smvReleaseAttempt=${attempt}`,
   ];
+}
+
+export const productionArgs = (options) => targetArgs(options, ["--prod"]);
+
+const previewBindings = {
+  DATABASE_URL: "postgresql://ci:ci@127.0.0.1:1/pelada_dev",
+  PUSH_DISPATCH_ENABLED: "false",
+};
+
+export function previewArgs(options) {
+  return [
+    ...targetArgs(options, ["--environment", "preview"]),
+    ...Object.entries(previewBindings).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+  ];
+}
+
+export function verifyPreviewIsolation(project, inventory, shared) {
+  requireEvidence(project.id === OFFICIAL_VERCEL_PROJECT_ID && project.name === OFFICIAL_VERCEL_PROJECT_NAME &&
+    project.accountId === orgId && project.nodeVersion === releaseNodeVersion &&
+    project.framework === "nextjs" && !project.rootDirectory && project.commandForIgnoringBuildStep === "exit 0",
+  "Official Preview project settings could not be verified.");
+  requireEvidence(["all", "all_except_custom_domains"].includes(project.ssoProtection?.deploymentType),
+    "Vercel Authentication must protect the generated Preview URL.");
+  requireEvidence(!project.previewDeploymentsDisabled &&
+    (project.protectionBypass == null || (typeof project.protectionBypass === "object" &&
+      !Array.isArray(project.protectionBypass) && Object.keys(project.protectionBypass).length === 0)),
+  "Preview is disabled or project protection bypass credentials may be injected into its runtime.");
+  const excludesPreview = ({ target }) => Array.isArray(target) && target.length > 0 &&
+    target.every((item) => item === "production" || item === "development");
+  requireEvidence(Array.isArray(inventory.envs) && !inventory.pagination?.next && inventory.envs.every(excludesPreview) &&
+    Array.isArray(shared.data) && shared.pagination && !shared.pagination.next && shared.data.every(excludesPreview),
+  "Preview runtime inventory contains inherited bindings or incomplete scope evidence.");
+}
+
+export async function releasePreview({ env, git, api, revalidate, upload, verifyProtection, attempt = randomUUID() }) {
+  verifyPreviewDispatch(env);
+  const sha = env.RELEASE_COMMIT_SHA;
+  const tree = git(["rev-parse", "HEAD^{tree}"]);
+  requireEvidence(shaPattern.test(sha ?? "") && sha === env.GITHUB_SHA &&
+    sha === git(["rev-parse", "HEAD"]) && shaPattern.test(tree) &&
+    git(["status", "--porcelain=v1", "--untracked-files=all"]) === "", "Preview requires the exact clean candidate.");
+  requireEvidence(env.VERCEL_TOKEN && env.VERCEL_PROJECT_ID === OFFICIAL_VERCEL_PROJECT_ID &&
+    env.VERCEL_ORG_ID === orgId, "Official Vercel credentials or identifiers are unavailable.");
+  const baseline = { id: env.SMV_BASELINE_ID, sha: env.SMV_BASELINE_SHA };
+  requireEvidence(deploymentIdPattern.test(baseline.id ?? "") && shaPattern.test(baseline.sha ?? "") &&
+    [releaseNodeVersion, "26.x"].includes(env.SMV_BASELINE_NODE_VERSION), "Invalid live baseline inputs.");
+  const baselineTree = git(["rev-parse", `${baseline.sha}^{tree}`]);
+  requireEvidence(shaPattern.test(baselineTree), "Production baseline source tree is unavailable.");
+  verifyPrismaEquality(git, baseline.sha, sha);
+
+  const checkIsolation = async () => {
+    const [project, inventory, shared] = await Promise.all([
+      api(`/v9/projects/${OFFICIAL_VERCEL_PROJECT_ID}`),
+      api(`/v10/projects/${OFFICIAL_VERCEL_PROJECT_ID}/env?decrypt=false`),
+      api(`/v1/env?projectId=${OFFICIAL_VERCEL_PROJECT_ID}&teamId=${orgId}`),
+    ]);
+    verifyPreviewIsolation(project, inventory, shared);
+    return readRuntimeInventory(inventory);
+  };
+  const checkBaseline = async (keys) => {
+    const results = await Promise.allSettled(aliases.map(async (alias) => {
+      const deployment = productionDeployment(await api(`/v13/deployments/${alias}`));
+      const sources = [deployment.gitSource?.sha, deployment.meta?.gitCommitSha,
+        deployment.meta?.smvCandidateSha].filter((value) => value !== undefined);
+      requireEvidence(deployment.id === baseline.id && sources.length > 0 &&
+        sources.every((source) => source === baseline.sha) &&
+        (deployment.meta?.smvSourceTree === undefined
+          ? !deployment.meta?.smvCandidateSha : deployment.meta.smvSourceTree === baselineTree),
+      `Production alias ${alias} differs from the approved baseline.`);
+      verifyDeploymentRuntime(deployment, keys, env.SMV_BASELINE_NODE_VERSION);
+    }));
+    const failures = results.flatMap((result, index) => result.status === "rejected" ? [aliases[index]] : []);
+    requireEvidence(!failures.length, `Unable to verify production aliases: ${failures.join(", ")}.`);
+  };
+
+  await revalidate();
+  const { keys, revision } = await checkIsolation();
+  await checkBaseline(keys);
+  let verified;
+  let reference;
+  let cliIssue;
+  let failure;
+  try {
+    const result = readUploadResult(await upload({ sha, tree, attempt }));
+    cliIssue = result.issue;
+    reference = result.id ?? result.host;
+    requireEvidence(!result.ambiguous && !result.didNotStart && reference &&
+      reference !== baseline.id && !aliases.includes(result.host), "CLI did not identify a distinct Preview deployment.");
+    const deployment = await api(`/v13/deployments/${reference}`);
+    const host = deploymentHost(deployment.url);
+    requireEvidence(deploymentIdPattern.test(deployment.id ?? "") && deployment.id !== baseline.id &&
+      (!result.id || deployment.id === result.id) && (!result.host || host === result.host) &&
+      host?.endsWith(".vercel.app") && !aliases.includes(host) && deployment.projectId === OFFICIAL_VERCEL_PROJECT_ID &&
+      (deployment.target === "preview" || deployment.target === null) &&
+      !deployment.customEnvironment && !deployment.customEnvironmentId &&
+      deployment.source === "cli" &&
+      deployment.readyState === "READY" && deployment.meta?.smvCandidateSha === sha &&
+      deployment.meta?.smvSourceTree === tree && deployment.meta?.smvReleaseAttempt === attempt,
+    "Vercel did not verify a distinct READY Preview deployment for this attempt.");
+    reference = deployment.id;
+    requireEvidence(!deployment.env?.includes("VERCEL_AUTOMATION_BYPASS_SECRET"),
+      "Preview runtime reports a project protection bypass credential.");
+    verifyDeploymentRuntime(deployment, new Set(Object.keys(previewBindings)), releaseNodeVersion);
+    await verifyProtection(host);
+    verified = { id: deployment.id, url: `https://${host}`, sha, tree, baselineId: baseline.id, uploadWarning: cliIssue };
+  } catch (error) {
+    failure = error;
+  }
+  const checks = await Promise.allSettled([
+    checkBaseline(keys),
+    checkIsolation().then((after) => requireEvidence(after.revision === revision, "Production binding metadata changed during Preview upload.")),
+  ]);
+  const errors = [failure, ...checks.flatMap((result) => result.status === "rejected" ? [result.reason] : [])].filter(Boolean);
+  if (errors.length) throw new AggregateError(errors, [
+    "Preview verification blocked.", reference ? `Deployment reference: ${reference}.` : "",
+    cliIssue, ...errors.map(({ message }) => message), "No automatic retry. Review Vercel deployment and alias history.",
+  ].filter(Boolean).join(" "));
+  return verified;
+}
+
+async function verifyPreviewProtection(host) {
+  const response = await fetch(`https://${host}/api/night-nav`, {
+    redirect: "manual", signal: AbortSignal.timeout(15_000),
+  });
+  const protectedResponse = response.status === 401 &&
+    response.headers.get("content-type")?.startsWith("text/html") && response.headers.has("x-vercel-id");
+  await response.body?.cancel();
+  requireEvidence(protectedResponse, "Expected anonymous Vercel Authentication challenge was not observed.");
+}
+
+function verifyPrismaEquality(git, baselineSha, sha) {
+  for (const [path, type] of [["prisma/schema.prisma", "blob"], ["prisma/migrations", "tree"]]) {
+    const oldObject = `${baselineSha}:${path}`;
+    const newObject = `${sha}:${path}`;
+    requireEvidence(git(["cat-file", "-t", oldObject]) === type && git(["cat-file", "-t", newObject]) === type &&
+      git(["rev-parse", oldObject]) === git(["rev-parse", newObject]),
+    `Staging blocked by an unverifiable or changed ${path}. Handle migrations separately.`);
+  }
 }
 
 export async function releaseProduction({ env, git, api, revalidate, upload, attempt = randomUUID() }) {
@@ -143,13 +292,7 @@ export async function releaseProduction({ env, git, api, revalidate, upload, att
 
   const baselineTarget = { ...baseline, tree: baselineTree };
   await checkAliases(baselineTarget, baselineNodeVersion);
-  for (const [path, type] of [["prisma/schema.prisma", "blob"], ["prisma/migrations", "tree"]]) {
-    const oldObject = `${baseline.sha}:${path}`;
-    const newObject = `${sha}:${path}`;
-    requireEvidence(git(["cat-file", "-t", oldObject]) === type && git(["cat-file", "-t", newObject]) === type &&
-      git(["rev-parse", oldObject]) === git(["rev-parse", newObject]),
-    `Staging blocked by an unverifiable or changed ${path}. Handle migrations separately.`);
-  }
+  verifyPrismaEquality(git, baseline.sha, sha);
   await revalidate();
   await Promise.all([
     checkAliases(baselineTarget, baselineNodeVersion),
@@ -237,7 +380,7 @@ export function verifyNativeCli(directory) {
   }
 }
 
-export function prebuiltUploadCommand({ executable, candidateDirectory, configDirectory, controllerDirectory, env, sha, tree, attempt }) {
+function uploadCommand({ executable, candidateDirectory, configDirectory, controllerDirectory, env, sha, tree, attempt }, argsForTarget) {
   const candidate = realpathSync(candidateDirectory);
   const independent = [executable, configDirectory, controllerDirectory].map((file) => realpathSync(file));
   const isInside = (parent, file) => {
@@ -250,7 +393,7 @@ export function prebuiltUploadCommand({ executable, candidateDirectory, configDi
   }
   return {
     executable: independent[0],
-    args: productionArgs({ sha, tree, attempt, configDirectory: independent[1] }),
+    args: argsForTarget({ sha, tree, attempt, configDirectory: independent[1] }),
     options: {
       cwd: candidate, encoding: "utf8", timeout: 900_000, maxBuffer: 16 * 1024 * 1024,
       env: {
@@ -262,12 +405,18 @@ export function prebuiltUploadCommand({ executable, candidateDirectory, configDi
   };
 }
 
+export const prebuiltUploadCommand = (options) => uploadCommand(options, productionArgs);
+export const previewUploadCommand = (options) => uploadCommand(options, previewArgs);
+
 async function main() {
   const env = process.env;
-  verifyProductionDispatch(env);
+  const preview = env.GITHUB_JOB === "preview_release";
+  if (preview) verifyPreviewDispatch(env);
+  else verifyProductionDispatch(env);
   requireEvidence(process.platform === "linux" && process.arch === "x64", "Production release requires Linux x64.");
   const github = githubReleaseApi(env.GITHUB_TOKEN);
-  await verifyActiveProductionRun(env, github.api);
+  if (preview) await verifyActiveUploadRun(env, github.api, "preview_release");
+  else await verifyActiveProductionRun(env, github.api);
   assertReleasePrivateKey(env.SMV_RELEASE_ARTIFACT_KEY);
   assertApprovedPublicVapid(env.SMV_RELEASE_PUBLIC_VAPID_KEY);
   const controllerDirectory = fileURLToPath(new URL("../", import.meta.url));
@@ -303,10 +452,13 @@ async function main() {
     const executable = verifyNativeCli(join(env.RUNNER_TEMP, "smv-vercel-cli"));
     const upload = ({ sha, tree, attempt }) => {
       requireEvidence(sha === evidence.candidate && tree === evidence.tree, "Candidate no longer matches verified artifact.");
-      const command = prebuiltUploadCommand({ executable, candidateDirectory, configDirectory, controllerDirectory, env, sha, tree, attempt });
+      const commandForTarget = preview ? previewUploadCommand : prebuiltUploadCommand;
+      const command = commandForTarget({ executable, candidateDirectory, configDirectory, controllerDirectory, env, sha, tree, attempt });
       return spawnSync(command.executable, command.args, command.options);
     };
-    verified = await releaseProduction({ env, git, api, upload, revalidate });
+    verified = preview
+      ? await releasePreview({ env, git, api, upload, revalidate, verifyProtection: verifyPreviewProtection })
+      : await releaseProduction({ env, git, api, upload, revalidate });
   } catch (error) {
     stagingFailure = error;
     throw error;
@@ -321,7 +473,9 @@ async function main() {
         [context, cleanupMessage].filter(Boolean).join(" "));
     }
   }
-  const summary = `Released ${verified.id} from candidate ${verified.sha} (Git tree ${verified.tree}). Both live aliases resolve to the new deployment. Previous baseline: ${verified.baselineId}. Candidate metadata was supplied by the uploader. Runtime key names matched the baseline.`;
+  const summary = preview
+    ? `Protected Preview ${verified.id} at ${verified.url} from candidate ${verified.sha}. Both production aliases remain on ${verified.baselineId}. Candidate metadata was supplied by the uploader. Preview application binding names matched the synthetic allowlist.`
+    : `Released ${verified.id} from candidate ${verified.sha} (Git tree ${verified.tree}). Both live aliases resolve to the new deployment. Previous baseline: ${verified.baselineId}. Candidate metadata was supplied by the uploader. Runtime key names matched the baseline.`;
   console.log(summary);
   if (verified.uploadWarning) console.warn(`Verified release despite a CLI issue. ${verified.uploadWarning}`);
   if (env.GITHUB_STEP_SUMMARY) {

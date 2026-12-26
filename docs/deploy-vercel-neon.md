@@ -10,7 +10,7 @@ Runbook do primeiro deploy do SMV. **Não** rode `migrate reset` em produção. 
 | ID | `prj_PqybLKRI8MuSMkMuOQJIBhcZ8lQH` |
 | URL | https://smvapp-orcin.vercel.app |
 
-Desenvolvimento e testes usam **`npm run dev`** + `localhost`/`pelada_dev` — **nunca** Preview Vercel nem projetos Vercel extras.
+Desenvolvimento e testes de negócio usam **`npm run dev`** + `localhost`/`pelada_dev`. O Preview protegido deste runbook é reservado ao smoke do runtime do artefato prebuilt.
 
 ### Rota aprovada de deploy (fail-closed)
 
@@ -89,6 +89,16 @@ O workflow manual executa somente o preflight por padrão, com `release=false` e
 
 Para rotacionar a chave VAPID pública, revise o valor de produção e o digest em `assertApprovedPublicVapid` antes do próximo ensaio. Uma execução de produção autorizada separadamente ainda é necessária para confirmar a aceitação do prebuilt pela CLI, os bindings efetivos, a resposta READY/produção e a transição dos aliases. O comando manual existente permanece disponível sob suas próprias salvaguardas.
 
+#### Smoke de runtime em Preview protegido
+
+1. No painel do projeto existente, confira Vercel Authentication para os URLs gerados de Preview, sem exceções públicas ou credenciais de bypass do projeto. A Vercel pode injetar a credencial de bypass no runtime de todos os ambientes. Confirme que nenhuma variável do projeto, compartilhada ou restrita a branch, se aplica a Preview. Preserve o firewall e o Ignored Build Step. Confira também Node `24.x` no projeto, os dois aliases de produção e o deployment READY que ambos servem. O token do ambiente GitHub protegido `production` precisa consultar os inventários do projeto e de variáveis compartilhadas vinculadas ao projeto. Se as configurações existentes ou as permissões não permitirem essa verificação, interrompa. [Bypass de automação Vercel](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation)
+2. Em **Release preflight**, branch `main`, produza um artefato cifrado com `handoff_rehearsal=produce` e o SHA atual. Após a CI e o produtor passarem, registre o run, a tentativa e o ID do artefato. O artefato expira em um dia.
+3. Despache novamente com `handoff_rehearsal=preview`, o mesmo `commit_sha`, `producer_run_id`, `producer_run_attempt` e `artifact_id`, além de `baseline_id`, `baseline_sha` e `baseline_node_version` verificados no passo 1. Mantenha `release=false` e `build_prebuilt=false`. Aprove somente o job `preview_release` no ambiente GitHub protegido já existente. Esse ambiente fornece a aprovação e as credenciais do uploader. O destino Vercel é fixado no controlador por `deploy --prebuilt --environment preview`.
+4. O uploader repete as verificações de CI, artefato, Prisma e aliases. O Preview recebe somente os bindings de aplicação sintéticos no deployment, com PostgreSQL loopback inerte e push desativado. O uploader não fornece `CRON_SECRET`. O controller só publica o URL único no resumo se Vercel reportar Preview READY, Node 24, os nomes esperados dos bindings, o desafio anônimo de proteção e ambos os aliases de produção intactos.
+5. Abra o URL único em uma janela privada e autentique-se apenas na camada Vercel, com uma conta autorizada. Abra `/api/night-nav` no mesmo navegador, sem fazer login no SMV. Confirme HTTP 401 com `{"error":"unauthorized"}` e conteúdo JSON. O HTML 401 do Vercel confirma a barreira externa. O JSON 401 do SMV confirma que o módulo da rota carregou. Confira a página pública e os assets no mesmo Preview. Evite login SMV, rotas cron e operações dependentes do banco inerte.
+
+O primeiro upload autorizado ainda precisa confirmar que a CLI fixada aceita em Preview o prebuilt gerado pelo produtor atual, que o token retorna o inventário compartilhado completo e que o firewall existente permite a checagem protegida do URL único. Não use bypass de automação. Se a CLI ou a verificação falhar, consulte o ID conhecido, o histórico de deployments e os dois aliases de produção antes de decidir sobre uma nova tentativa. O workflow não repete o upload nem altera domínios ou proteção. [Ambientes Vercel](https://vercel.com/docs/deployments/environments) · [Vercel Authentication](https://vercel.com/docs/deployment-protection/methods-to-protect-deployments/vercel-authentication)
+
 #### Evidência do ensaio cifrado em 2026-12-23
 
 - `main` e candidato `fe1840bf540ad0e4135c29997fe67f2cbefdec0d`, árvore `1969d3a0ca21c6afa3fb245cd400fa69786b4e50`. [CI do push, tentativa 1](https://github.com/renancalafa/smvapp/actions/runs/51442745572).
@@ -145,7 +155,7 @@ O CI compara os mapas originais com a extração final e carrega funções compi
 
 | Nome | Valor | Onde |
 | --- | --- | --- |
-| `DATABASE_URL` | Neon **pooled** (`…-pooler…`, `sslmode=require`) | Production (e Preview se quiser banco separado) |
+| `DATABASE_URL` | Neon **pooled** (`…-pooler…`, `sslmode=require`) | Production. O smoke Preview usa apenas o valor inerte no deployment. |
 | `DIRECT_URL` | Neon **direct** (sem `-pooler`) | **Não** na Vercel do app. Só no shell/CI de release humano que aplica migrate / bootstrap |
 | `CRON_SECRET` | Segredo longo aleatório | Production. Protege `/api/cron/tick` e `/api/cron/push`; sem ele as rotas respondem 401. Necessário ao configurar um agendador (passo 6). |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | Chave pública VAPID (`npx web-push generate-vapid-keys`) | Production; sem ela o push fica desligado |
