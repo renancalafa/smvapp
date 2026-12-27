@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
   productionArgs, releaseProduction, cliVersion, prebuiltUploadCommand, verifyNativeCli, verifyActiveProductionRun,
   previewUploadCommand, releasePreview, verifyPreviewDispatch,
+  isPreviewProtectionChallenge,
 } from "./release-production-prebuilt.mjs";
 import { workflowPath } from "./release-prebuilt-handoff.mjs";
 
@@ -18,6 +19,38 @@ const baselineId = "dpl_GbKTQ1rv5pF6PPmZfE6o5QPfniav";
 const baselineSha = "e40bbdf91ce62af06cf4dafe2dbb27f03b5279ef";
 const nonce = "00000000-0000-4000-8000-000000000001";
 const deploymentUrl = "https://smvapp-fixture.vercel.app";
+const previewProbe = `${deploymentUrl}/api/night-nav`;
+const ssoLocation = `https://vercel.com/sso-api?url=${encodeURIComponent(previewProbe)}&nonce=fixture`;
+
+test("Preview protection accepts the original Vercel HTML 401 and the exact SSO 302", () => {
+  assert(isPreviewProtectionChallenge(new Response(null, {
+    status: 401, headers: { "content-type": "text/html; charset=utf-8", "x-vercel-id": "fixture" },
+  }), previewProbe));
+  assert(isPreviewProtectionChallenge(new Response(null, {
+    status: 302, headers: { location: ssoLocation },
+  }), previewProbe));
+});
+
+for (const [label, status, headers] of [
+  ["app JSON 401", 401, { "content-type": "application/json", "x-vercel-id": "fixture" }],
+  ["HTML 401 without Vercel metadata", 401, { "content-type": "text/html" }],
+  ["firewall denial", 403, { location: ssoLocation }],
+  ["wrong redirect status", 307, { location: ssoLocation }],
+  ["missing Location", 302, {}],
+  ["relative Location", 302, { location: "/sso-api" }],
+  ["lookalike origin", 302, { location: ssoLocation.replace("vercel.com", "vercel.com.example") }],
+  ["HTTP origin", 302, { location: ssoLocation.replace("https:", "http:") }],
+  ["userinfo", 302, { location: ssoLocation.replace("vercel.com", "account@vercel.com") }],
+  ["wrong path", 302, { location: ssoLocation.replace("/sso-api", "/login") }],
+  ["missing return URL", 302, { location: "https://vercel.com/sso-api?nonce=fixture" }],
+  ["wrong return hostname", 302, { location: ssoLocation.replace("smvapp-fixture", "smvapp-other") }],
+  ["wrong return path", 302, { location: ssoLocation.replace("night-nav", "live") }],
+  ["duplicate return URL", 302, { location: `${ssoLocation}&url=${encodeURIComponent(previewProbe)}` }],
+]) {
+  test(`Preview protection rejects ${label}`, () => {
+    assert.equal(isPreviewProtectionChallenge(new Response(null, { status, headers }), previewProbe), false);
+  });
+}
 
 function fixture(options = {}) {
   const calls = [];

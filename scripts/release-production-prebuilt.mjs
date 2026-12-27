@@ -208,12 +208,24 @@ export async function releasePreview({ env, git, api, revalidate, upload, verify
   return verified;
 }
 
+export function isPreviewProtectionChallenge({ status, headers }, probeUrl) {
+  if (status === 401) {
+    return headers.get("content-type")?.startsWith("text/html") === true && headers.has("x-vercel-id");
+  }
+  if (status !== 302) return false;
+  const location = URL.parse(headers.get("location") ?? "");
+  if (!location || location.origin !== "https://vercel.com" || location.pathname !== "/sso-api" ||
+    location.username || location.password || location.hash) return false;
+  const returnUrls = location.searchParams.getAll("url");
+  return returnUrls.length === 1 && returnUrls[0] === probeUrl;
+}
+
 async function verifyPreviewProtection(host) {
-  const response = await fetch(`https://${host}/api/night-nav`, {
+  const probeUrl = `https://${host}/api/night-nav`;
+  const response = await fetch(probeUrl, {
     redirect: "manual", signal: AbortSignal.timeout(15_000),
   });
-  const protectedResponse = response.status === 401 &&
-    response.headers.get("content-type")?.startsWith("text/html") && response.headers.has("x-vercel-id");
+  const protectedResponse = isPreviewProtectionChallenge(response, probeUrl);
   await response.body?.cancel();
   requireEvidence(protectedResponse, "Expected anonymous Vercel Authentication challenge was not observed.");
 }
