@@ -10,7 +10,9 @@ A aplicação deve ser prioritariamente mobile-first e utilizável como PWA em s
 
 ### Runtime de produção
 
-Node.js `24.x` é o alvo aprovado para os builds de release e as funções em produção. O deployment de referência ainda reporta Node.js `26.x`. A transição para `24.x` foi aprovada como decisão técnica e a primeira entrega depende de autorização operacional separada. O [runbook de deploy](docs/deploy-vercel-neon.md) registra as verificações de runtime, bindings e recuperação.
+Node.js `24.x` é o runtime dos builds de release e das funções em produção. Em 2026-12-27, os dois aliases passaram a servir o deployment READY `dpl_6A5brs3KB9snfKRjF2PSbdFtmuQr`, SHA `2f2b2ef2de9b237dd821f91d3c90cb61a7fb6e96`. O operador confirmou o smoke autenticado do painel, de Estatísticas e de Histórico.
+
+A implementação de CI/CD foi concluída. A entrega usou o prebuilt cifrado e o upload protegido. O estado de Instant Rollback exigiu promoção manual autorizada. A primeira execução inteiramente automatizada com promoção bem-sucedida ainda precisa ser observada. Consulte o [runbook de deploy](docs/deploy-vercel-neon.md#procedimento-padrão-de-release) e o [estado da entrega](docs/development-status.md).
 
 ---
 
