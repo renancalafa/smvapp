@@ -64,7 +64,7 @@ export function maxTeamOverlap(a: Partition, b: Partition): number {
 }
 
 /**
- * Teto de sobreposição cruzada entre opções para times regulares (≥5): floor(40% ×
+ * Teto recomendado de sobreposição cruzada entre opções para times regulares (≥5): floor(40% ×
  * teamSize) → 2 com times de 5. Em formatos menores (fixtures de teste), retorna
  * `null` e só vale a `partitionDistance` mínima.
  */
@@ -80,4 +80,33 @@ export function canonicalKey(partition: Partition): string {
     .map((team) => [...team].sort().join(","))
     .sort()
     .join("|");
+}
+
+/** Keep the original ranked anchor order. Only retry without the advisory cap. */
+export function selectRankedOptions<T>(
+  ranked: T[],
+  partition: (candidate: T) => Partition,
+  count: number,
+  minimum: number,
+  recommended: number | null,
+): T[] | null {
+  if (count === 1) return ranked.slice(0, 1);
+  const partitions = ranked.map(partition);
+  for (const limit of recommended === null ? [null] : [recommended, null]) {
+    for (let i = 0; i < ranked.length; i++) {
+      const selected = [i];
+      // For pairs, earlier anchors already checked the reverse ordering.
+      for (let j = count === 2 ? i + 1 : 0; j < ranked.length; j++) {
+        if (i === j) continue;
+        if (selected.every((k) =>
+          (limit === null || maxTeamOverlap(partitions[k], partitions[j]) <= limit) &&
+          partitionDistance(partitions[k], partitions[j], true) >= minimum
+        )) {
+          selected.push(j);
+          if (selected.length === count) return selected.map((index) => ranked[index]);
+        }
+      }
+    }
+  }
+  return null;
 }

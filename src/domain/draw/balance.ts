@@ -5,6 +5,7 @@ import {
   maxAllowedTeamOverlap,
   maxTeamOverlap,
   partitionDistance,
+  selectRankedOptions,
 } from "./partition";
 import { shuffle, type Rng } from "./random";
 
@@ -24,7 +25,7 @@ export type GeneratedDraw = {
   optionDistance: number | null;
   /**
    * Maior |A_i ∩ B_j| entre qualquer par de times de opções distintas; nula com uma
-   * única opção. Com times de 5, deve ser ≤ 2.
+   * única opção. Com times de 5, recomenda-se ≤ 2.
    */
   maxTeamOverlap: number | null;
 };
@@ -91,24 +92,7 @@ function improve(teams: DrawPlayer[][], fixedTeam?: DrawPlayer[]): Cost {
 
 const ids = (teams: DrawPlayer[][]) => teams.map((team) => team.map((player) => player.id));
 
-function optionsCompatible(
-  left: DrawPlayer[][],
-  right: DrawPlayer[][],
-  minDifference: number,
-  maxOverlap: number | null,
-): boolean {
-  const a = ids(left);
-  const b = ids(right);
-  if (partitionDistance(a, b, true) < minDifference) return false;
-  if (maxOverlap !== null && maxTeamOverlap(a, b) > maxOverlap) return false;
-  return true;
-}
-
-/**
- * Gera `optionsCount` opções equilibradas com `teamCount` times de `teamSize`, todas a
- * pelo menos `minDifference` umas das outras e com sobreposição de time cruzada ≤ 40%
- * (`maxAllowedTeamOverlap`). Sem opção válida, falha explicitamente (nunca relaxa).
- */
+/** Minimum distance is mandatory. Prefer options within the overlap recommendation. */
 export function generateDrawOptions(input: {
   players: DrawPlayer[];
   teamCount: number;
@@ -160,32 +144,10 @@ export function generateDrawOptions(input: {
     throw new DrawGenerationError("Não foi possível gerar nenhuma opção de sorteio equilibrada.");
   }
 
-  let chosen: { teams: DrawPlayer[][]; cost: Cost }[] | null = null;
-  if (optionsCount === 1) {
-    chosen = [ranked[0]];
-  } else {
-    // Tenta cada âncora (melhor força primeiro) até montar um conjunto completo compatível.
-    for (const anchor of ranked) {
-      const set = [anchor];
-      for (const candidate of ranked) {
-        if (set.length === optionsCount) break;
-        if (candidate === anchor) continue;
-        if (set.every((option) => optionsCompatible(option.teams, candidate.teams, minDifference, maxOverlap))) {
-          set.push(candidate);
-        }
-      }
-      if (set.length === optionsCount) {
-        chosen = set;
-        break;
-      }
-    }
-  }
-
-  if (!chosen || chosen.length < optionsCount) {
-    const overlapClause =
-      maxOverlap === null ? "" : ` e sobreposição máxima de ${maxOverlap} por time`;
+  const chosen = selectRankedOptions(ranked, ({ teams }) => ids(teams), optionsCount, minDifference, maxOverlap);
+  if (!chosen) {
     throw new DrawGenerationError(
-      `Não foi possível gerar ${optionsCount} opções equilibradas com diferença mínima de ${minDifference} jogadores${overlapClause}.`,
+      `Não foi possível gerar ${optionsCount} opções equilibradas com diferença mínima de ${minDifference} jogadores.`,
     );
   }
 

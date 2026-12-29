@@ -27,6 +27,7 @@ import { allocationPhase, effectiveCapacity } from "@/server/modules/sessions/en
 import { getSessionBoard } from "@/server/modules/sessions/queries";
 import { syncSessionsForRead } from "@/server/modules/sessions/sync";
 import { drawStatusText } from "../../../../sessions/draw/draw-section";
+import { OverlapWarning } from "./overlap-warning";
 import { DraftEditor } from "./draft-editor";
 import { OptionCard } from "../../../../sessions/draw/option-card";
 import { extraordinaryLabel, formatDateTime, formatSessionTitle } from "../../../../sessions/format";
@@ -170,6 +171,7 @@ export default async function AdminDrawPage({ params }: { params: Promise<{ sess
 
       {draw ? (
         <ActiveDraw
+          teamSize={formation.teamSize}
           draw={draw}
           sessionId={sessionId}
           canCommand={canCommand}
@@ -216,12 +218,14 @@ export default async function AdminDrawPage({ params }: { params: Promise<{ sess
 }
 
 function ActiveDraw({
+  teamSize,
   draw,
   sessionId,
   canCommand,
   timeZone,
   advanced,
 }: {
+  teamSize: number;
   draw: DrawView;
   sessionId: string;
   canCommand: boolean;
@@ -275,6 +279,7 @@ function ActiveDraw({
         />
       )}
 
+      {draw.status === "PRE_VOTING" && <OverlapWarning draw={draw} teamSize={teamSize} />}
       {canCommand && draw.status === "PRE_VOTING" ? <DraftEditor key={draw.id} draw={draw} sessionId={sessionId} /> :
       <div className="grid gap-3 md:grid-cols-2">
         {draw.options.map((option) => (

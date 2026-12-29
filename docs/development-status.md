@@ -10,3 +10,13 @@
 - **Histórico preservado:** PR #11 contém a prova Linux do build e do empacotamento Prisma. PR #12 contém o rascunho anterior de staging. Os worktrees e o WIP de desenvolvimento permanecem separados.
 - **Operação futura:** cada release requer autorização, SHA atual de `main`, CI verde, artefato verificado e aprovação do ambiente protegido. O operador validou e configurou o token substituto limitado ao projeto. Confirme validade e escopo antes de cada janela.
 - **Validação do PR de release:** o job `Prebuilt container validation` usa um runner Linux separado e uma chave pública VAPID sintética. Testa a fronteira do contêiner, executa o build completo e confere a estrutura e o empacotamento em memória. O job não acessa o ambiente `production`, não cifra e não publica artefatos.
+
+## BUG-05 — Sorteio com 18 participantes — 29/12/2026
+
+Correção aprovada no commit 7acce8e e isolada para revisão sobre origin/main (3e354dc), sem publicação. A geração v2 e v3 mantém a distância mínima obrigatória e prioriza a [sobreposição recomendada](architecture.md#diversidade-entre-opções-de-sorteio-comparação-de-partições). A [pré-votação](pre-voting.md) mostra o aviso ao ADMIN sem exigir aceite nem alterar o estado do sorteio.
+
+Nas regressões locais, o trio forçado em 3 × 6 gerou opções com distância 7 e sobreposição 4. Com panela fixa, os valores foram 6 e 3. A v2 e as estratégias A e C mantiveram diferença de força zero nos dois cenários. Nove comparações de sorteios já válidos em 3 × 5, 4 × 5 e 3 × 6 reproduziram os resultados da base.
+
+Passaram os testes de equilíbrio v2 (28), v3 (65), ordem do elenco (6), panela (71), integração v3 (18), antecipação (48), os cenários do BUG-05 e a regressão de pré-votação com PostgreSQL local isolado. O teste confirmou a privacidade da prévia e a abertura explícita da votação.
+
+**Aceite manual pendente no navegador.** Conferir os quatro valores do aviso na prévia administrativa, editar e restaurar as opções, verificar que o aviso desaparece dentro da recomendação e testar os caminhos de refazer e iniciar votação sem oficialização automática.

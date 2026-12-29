@@ -8,6 +8,8 @@ promoção manual ou automática não alteram o elenco travado. A desativação
 de um membro mantém a inscrição desse participante enquanto o elenco estiver
 travado. Presença e modalidade continuam independentes da composição.
 
+A prévia administrativa compara os times regulares da composição atual conforme a [regra de diversidade](architecture.md#diversidade-entre-opções-de-sorteio-comparação-de-partições). Se a sobreposição exceder a recomendação, o aviso mostra o máximo recomendado e o observado, a distância mínima exigida na geração e a distância atual. Edições e restaurações atualizam o aviso. O ADMIN pode continuar a revisão ou refazer o sorteio. O aviso não grava aceite, não abre votação e não oficializa times.
+
 A abertura explícita valida o elenco, recalcula a diversidade e inicia a
 votação, sem prazo. Para uma opção única, o botão confirma a composição e a
 torna oficial. A revisão informada para aceitar diversidade abaixo do mínimo
