@@ -496,6 +496,8 @@ A comparação desconsidera os identificadores arbitrários dos times: renomear 
 
 Definição: a diferença entre duas opções é o menor número de jogadores que precisam mudar de time para transformar uma opção na outra, considerando o melhor pareamento possível entre os times das duas opções.
 
+Na geração, a distância mínima é obrigatória. Para times de 5 ou mais, recomenda-se que dois times de opções diferentes compartilhem no máximo 40% do tamanho do time, arredondado para baixo. Acima disso, o ADMIN recebe um [aviso na pré-votação](docs/pre-voting.md) e pode continuar ou refazer o sorteio.
+
 Jogadores fixos (por exemplo, a Panela de Aniversário, idêntica nas duas opções) não contam para a diferença.
 
 ---

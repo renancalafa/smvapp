@@ -1,3 +1,4 @@
+import { maxTeamOverlap } from "../src/domain/draw/partition";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
@@ -54,16 +55,16 @@ async function main() {
   const guest = viewer(members[0]);
   const now = Date.now();
   const hour = 3_600_000;
-  const makeSession = (drawOptionsCount: number) => first.gameSession.create({
+  const makeSession = (drawOptionsCount: number, teamSize = 5, participants = 17) => first.gameSession.create({
     data: {
       groupId: admin.groupId, seasonId: season.id, status: "OPEN", type: "NORMAL", origin: "EXTRAORDINARY",
       scheduledFor: new Date(now), startsAt: new Date(now + hour), endsAt: new Date(now + 3 * hour),
       registrationOpensAt: new Date(now - 3 * hour), openedAt: new Date(now - 3 * hour),
       priorityDeadlineAt: new Date(now - 2 * hour), priorityClosedAt: new Date(now - 2 * hour),
-      maxExtraMinutes: 10, maxPlayers: 20, teamSize: 5, matchDurationSec: 420, drawOptionsCount,
+      maxExtraMinutes: 10, maxPlayers: 20, teamSize, matchDurationSec: 420, drawOptionsCount,
       drawMinOptionDifference: 3, dailyFeeCents: 0, venueName: "Fixture pré-votação",
       officialIncompleteTeam: true, overflowMode: "FLEXIBLE_ROTATION",
-      registrations: { create: members.slice(0, 17).map(({ id, modality }) => ({
+      registrations: { create: members.slice(0, participants).map(({ id, modality }) => ({
         memberId: id, status: "PARTICIPANT", priorityTier: "GENERAL", modalitySnapshot: modality,
         source: "ADMIN", queuedAt: new Date(now - hour), queueSortAt: new Date(now - hour), respondedAt: new Date(now - hour),
       })) },
@@ -270,6 +271,30 @@ async function main() {
   await openDrawVoting(operator, single.id, singleDraw.id);
   assert.equal((await noticesFor(singleDraw.id)).length, 0);
   assert.equal(await first.sessionTeam.count({ where: { gameSessionId: single.id } }), 4);
+  // BUG-05: a forced triple must reach preview, with voting still an explicit action.
+  const forced = await makeSession(2, 6, 18);
+  const setRatings = (restore: boolean) => first.$transaction(members.slice(0, 18).map((member, index) =>
+    first.groupMember.update({ where: { id: member.id },
+      data: { baseRating: restore ? member.baseRating : ([5, 2, 2][index] ?? 3) } })));
+  await setRatings(false);
+  try {
+    assert.equal((await generateDraw(operator, forced.id)).status, "PRE_VOTING");
+    const preview = await first.draw.findFirstOrThrow({
+      where: { gameSessionId: forced.id },
+      include: { options: { include: { teams: { include: { players: true } } } } },
+    });
+    const [a, b] = preview.options.map(({ teams }) => teams.map(({ players }) => players.map((p) => p.memberId)));
+    assert.ok(maxTeamOverlap(a, b) > 2);
+    assert.ok(preview.optionDistance !== null && preview.optionDistance >= 3);
+    assert.equal(preview.status, "PRE_VOTING");
+    assert.equal(await getActiveDraw(forced.id, guest.member.id, false), null);
+    assert.equal((await noticesFor(preview.id)).length, 0);
+    assert.equal(await first.sessionTeam.count({ where: { gameSessionId: forced.id } }), 0);
+    await openDrawVoting(operator, forced.id, preview.id);
+    assert.equal((await first.draw.findUniqueOrThrow({ where: { id: preview.id } })).status, "VOTING");
+  } finally {
+    await setRatings(true);
+  }
   if (process.env.SMV_PRE_VOTING_HTTP === "1") {
     const { createSession } = await import("../src/server/auth/session");
     const { SESSION_COOKIE_NAME } = await import("../src/server/auth/constants");

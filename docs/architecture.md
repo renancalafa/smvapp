@@ -394,15 +394,15 @@ Uma opção é uma partição dos jogadores sorteados em blocos (times). Os rót
 - Matriz de sobreposição: `M[i][j] = |P_i ∩ Q_j|` (jogadores em comum entre o time i da opção P e o time j da opção Q).
 - Melhor alinhamento: `σ* = argmax_σ Σ_i M[i][σ(i)]` sobre as permutações dos times. Com até 4 times são no máximo 24 permutações, então força bruta resolve; para k maior, algoritmo húngaro.
 - **Distância**: `d(P, Q) = N − Σ_i M[i][σ*(i)]`, que é o número mínimo de jogadores que precisam mudar de time para transformar P em Q. `d = 0` se e somente se as opções forem a mesma partição com outros rótulos.
-- **Sobreposição máxima entre times** (times regulares `teamSize >= 5`): `maxTeamOverlap(P, Q) = max_{i,j} M[i][j]` — independente de cor/posição. Com `teamSize = 5`, o teto é `floor(0.4 × 5) = 2` (40%). Um bloco de 3 jogadores iguais em A e B é inválido mesmo que `d` seja alta. Formatos menores só usam `partitionDistance`.
-- Regra: aceitar o par (A, B) somente se `d(A, B) >= drawMinOptionDifference` (snapshot, padrão 3) e, com `teamSize >= 5`, `maxTeamOverlap(A, B) <= floor(0.4 × teamSize)`.
+- **Sobreposição máxima entre times** (times regulares `teamSize >= 5`): `maxTeamOverlap(P, Q) = max_{i,j} M[i][j]` — independente de cor/posição. A recomendação é `floor(0.4 × teamSize)`, ou 2 para times de 5 ou 6. Formatos menores só usam `partitionDistance`.
+- Desde a decisão BUG-05 de 29/12/2026, a geração exige `d(A, B) >= drawMinOptionDifference` (snapshot, padrão 3). A sobreposição antes bloqueante passou a ser uma preferência com [aviso na pré-votação](pre-voting.md). A panela e o grupo de rotativos ficam fora da comparação.
 - Exemplos:
   - trocar só os nomes ou cores dos times: d = 0 (rejeitado);
   - uma única troca de dois jogadores entre dois times: d = 2 (rejeitado);
-  - rotação de 3 jogadores entre 3 times: d = 3, mas se algum time mantém 3+ juntos: rejeitado pela sobreposição;
+  - rotação de 3 jogadores entre 3 times: d = 3, aceito com o mínimo padrão e aviso se algum time de 5 mantém 3+ juntos;
   - duas trocas independentes com nenhum time compartilhando mais de 2: aceito.
 - Deduplicação rápida de candidatos: forma canônica (ids ordenados dentro de cada time, times ordenados lexicograficamente, depois hash).
-- Geração (`balance-v2`): produzir candidatos equilibrados; escolher o melhor A que ainda admite B(s) com distância e sobreposição válidas (tenta âncoras em ordem de custo). Se não existir conjunto válido, o sorteio falha com erro explícito para o admin, sem relaxar a regra em silêncio.
+- Geração v2 e v3 (`selectRankedOptions`): percorrer candidatos na ordem de custo da estratégia, primeiro com a recomendação de sobreposição. Sem conjunto compatível, repetir na mesma ordem com a distância obrigatória. Sem conjunto com distância suficiente, informar erro.
 - `optionDistance` é persistido no Draw para auditoria.
 
 ### Sorteios, votação e Panela de Aniversário
@@ -420,7 +420,7 @@ Implementação da Fase 4 (respostas de MVP às ambiguidades 6 e 7 da seção 10
 - O voto pode ser trocado enquanto a votação está aberta (unique drawId + votante). No encerramento contam só os votos de quem ainda é elegível (PARTICIPANT, `modalitySnapshot` MONTHLY, não marcado ABSENT); os demais votos ficam registrados, mas não contam.
 - Maioria simples decide (VOTE). Empate, inclusive sem votos, fica TIED; o ADMIN registra a opção decidida fora do sistema (ADMIN_RESOLUTION, reason obrigatório). `drawOptionsCount = 1` decide na geração (SINGLE_OPTION).
 - Na decisão, os SessionTeam/SessionTeamPlayer são criados a partir da opção vencedora, só com quem ainda é PARTICIPANT (invariante do SessionTeamPlayer); o Draw não muda.
-- Algoritmo `balance-v2` (`src/domain/draw`): reinícios aleatórios com semente (`Draw.seed`) e busca local por trocas, minimizando a diferença de força total entre times, depois a distribuição de jogadores nota 4+, depois a variância; opções adicionais exigem `partitionDistance` mínima e `maxTeamOverlap ≤ 40%` do tamanho do time. Força = `baseRating` (`playerStrength`).
+- Algoritmo `balance-v2` (`src/domain/draw`): reinícios aleatórios com semente (`Draw.seed`) e busca local por trocas, minimizando a diferença de força total entre times, depois a distribuição de jogadores nota 4+, depois a variância; opções adicionais exigem `partitionDistance` mínima e priorizam `maxTeamOverlap ≤ 40%` do tamanho do time. Força = `baseRating` (`playerStrength`).
 - Goleiros não entram no sorteio como categoria própria: todos os participantes são jogadores (PROJECT.md, seção 13).
 - Ainda não implementados: Panela de Aniversário (sessões com panela não sorteiam), montagem manual de times com menos de 15 participantes e `operationId`.
 
